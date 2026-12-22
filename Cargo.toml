@@ -1,0 +1,36 @@
+[package]
+name = "sentio"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "sentio-cli"
+path = "src/main.rs"
+
+[[bin]]
+name = "Sentio"
+path = "src/bin/launcher.rs"
+
+[dependencies]
+anthropic = { version = "0.3.0", features = ["schemars"] }
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+global-hotkey = "0.11.0"
+schemars = "1.2.3"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tao = "0.38.0"
+tokio = { version = "1.54.2", features = ["rt", "macros"] }
+tray-icon = "0.28.0"
+window-vibrancy = "0.8.1"
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Diagnostics_Debug", "Win32_System_Performance", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Storage_FileSystem", "Win32_System_Power", "Win32_System_Memory", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_Security", "Win32_Security_Credentials", "Win32_System_Console"] }
+wry = "0.58.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
+
+[build-dependencies]
+embed-resource = "3.0.12"
+

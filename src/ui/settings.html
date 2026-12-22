@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night" data-motion="full">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Settings · Sentio</title>
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="/themes.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);font:14px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
+.glow{position:fixed;border-radius:50%;filter:blur(60px);pointer-events:none;z-index:0}
+.g1{width:520px;height:520px;left:-160px;top:-200px;background:var(--glowA)}.g2{width:600px;height:600px;right:-200px;bottom:-240px;background:var(--glowB)}
+.drift{animation:drift 30s ease-in-out infinite alternate}@keyframes drift{to{transform:translate(60px,40px) scale(1.12)}}
+.wrap{position:relative;z-index:1;max-width:920px;margin:0 auto;padding:40px 24px 120px;display:flex;flex-direction:column;gap:20px}
+.top{display:flex;align-items:center;gap:14px}
+.top svg{width:40px;height:40px}
+h1{margin:0;font-size:30px;font-weight:650;letter-spacing:-.02em}
+.top a{margin-left:auto;color:var(--dim);text-decoration:none;font-size:13px;padding:8px 12px;border-radius:10px;border:1px solid var(--rim)}
+.top a:hover{color:var(--text);background:var(--tile)}
+section{background:var(--glass);backdrop-filter:blur(24px) saturate(160%);-webkit-backdrop-filter:blur(24px) saturate(160%);border-radius:22px;box-shadow:inset 0 1px 0 var(--rim-top),inset 0 0 0 1px var(--rim),0 24px 60px rgba(0,0,0,.25);padding:22px 24px;display:flex;flex-direction:column;gap:16px}
+h2{margin:0;font-size:17px;font-weight:650}
+.hint{color:var(--dim);font-size:13px;margin:-8px 0 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px 20px}
+label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:500}
+label.f span.h{color:var(--dim);font-weight:400;font-size:12px}
+input[type=text],input[type=number],input[type=time],select{min-height:40px;padding:0 12px;border-radius:11px;border:1px solid var(--rim);background:var(--tile);color:var(--text);font:inherit}
+input:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px}
+label.t{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;font-size:13px;font-weight:500}
+label.t span.h{display:block;color:var(--dim);font-weight:400;font-size:12px}
+.sw{appearance:none;width:44px;height:26px;border-radius:13px;background:var(--track);position:relative;cursor:pointer;flex-shrink:0;transition:background .2s var(--ease)}
+.sw::after{content:'';position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform .2s var(--ease)}
+.sw:checked{background:var(--accent)}.sw:checked::after{transform:translateX(18px)}
+.sw:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.themes{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px}
+.th{border-radius:14px;border:1px solid var(--rim);background:var(--tile);padding:10px;cursor:pointer;display:flex;flex-direction:column;gap:8px;font-size:12.5px;font-weight:500;color:var(--text);text-align:left;min-height:44px}
+.th.on{outline:2px solid var(--accent);outline-offset:1px}
+.th .sw3{height:34px;border-radius:9px;display:flex;overflow:hidden}.th .sw3 i{flex:1}
+.money{font:600 22px var(--mono)}
+.btn{min-height:42px;padding:0 18px;border-radius:12px;border:1px solid var(--rim);background:var(--tile);color:var(--text);font:600 14px var(--sans);cursor:pointer}
+.btn:hover{background:var(--tile-hover)}
+.btn.primary{background:var(--accent);border-color:transparent;color:#fff}
+.btn.ai{border-color:rgba(140,123,255,.5);background:var(--insight)}
+.row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--rim)}
+th{color:var(--dim);font-weight:500}td.n{text-align:right;font-family:var(--mono)}
+tr.pick td{color:var(--text);font-weight:600}
+.bar{position:fixed;left:0;right:0;bottom:0;z-index:5;display:flex;justify-content:center;padding:14px;pointer-events:none}
+.bar>div{pointer-events:auto;display:flex;gap:14px;align-items:center;padding:10px 12px 10px 18px;border-radius:16px;background:var(--glass);backdrop-filter:blur(20px);box-shadow:inset 0 0 0 1px var(--rim),0 20px 40px rgba(0,0,0,.35);transform:translateY(120%);transition:transform .32s var(--ease)}
+.bar.show>div{transform:none}
+.ok{color:var(--calm)}.bad{color:var(--critical)}.warn{color:var(--busy)}
+code{font-family:var(--mono);font-size:12.5px;background:var(--tile);padding:1px 6px;border-radius:6px}
+</style>
+</head>
+<body>
+<div class="glow g1 drift" aria-hidden="true"></div><div class="glow g2 drift" aria-hidden="true"></div>
+<div class="wrap">
+  <div class="top">
+    <svg viewBox="0 0 512 512" aria-hidden="true"><defs><linearGradient id="ag" gradientUnits="userSpaceOnUse" x1="173" y1="48" x2="339" y2="464"><stop offset="0" stop-color="#6BE4FF"/><stop offset=".52" stop-color="#8C7BFF"/><stop offset="1" stop-color="#E07BFF"/></linearGradient></defs><path d="M337.95 87.97 A104 104 0 1 0 197.84 238.22" fill="none" stroke="url(#ag)" stroke-width="58" stroke-linecap="round"/><path d="M174.05 424.03 A104 104 0 1 0 314.16 273.78" fill="none" stroke="url(#ag)" stroke-width="58" stroke-linecap="round"/><circle cx="256" cy="256" r="40" fill="var(--text)"/></svg>
+    <h1>Settings</h1>
+    <a href="/">Dashboard</a>
+  </div>
+
+  <section>
+    <h2>Appearance</h2>
+    <div class="themes" id="themes"></div>
+    <div class="grid">
+      <label class="f">Motion<select data-k="ui.motion"><option value="reduced">Reduced: still, with a brief heartbeat (recommended)</option><option value="full">Full: breathing and drifting light, uses much more CPU and GPU</option><option value="off">Off</option></select></label>
+      <label class="f">Open grouped by<select data-k="ui.default_mode"><option value="app">Apps</option><option value="project">Projects</option><option value="process">Processes</option></select></label>
+    </div>
+  </section>
+
+  <section>
+    <h2>Desktop</h2>
+    <div class="grid">
+      <label class="t"><span>Tray icon and popup<span class="h">Off runs Sentio headless (CLI and dashboard only).</span></span><input class="sw" type="checkbox" data-k="ui.tray"></label>
+      <label class="t"><span>Start at sign-in<span class="h">Adds Sentio to your Windows startup apps.</span></span><input class="sw" type="checkbox" data-k="ui.start_at_login"></label>
+      <label class="t"><span>Flash the tray when critical<span class="h">For 8 seconds, then the icon stays rose.</span></span><input class="sw" type="checkbox" data-k="ui.flash_critical"></label>
+      <label class="f">Popup shortcut<input type="text" data-k="ui.hotkey" placeholder="Ctrl+Alt+S"><span class="h">Empty to disable.</span><span class="h bad" id="hotkeyError"></span></label>
+    </div>
+  </section>
+
+  <section>
+    <h2>AI insights</h2>
+    <p class="hint" id="aiState"></p>
+    <div class="row" style="align-items:flex-end">
+      <label class="f" style="flex:1;min-width:260px">Anthropic API key<input type="password" id="apiKey" autocomplete="off" spellcheck="false" placeholder="sk-ant-…"><span class="h" id="keyHint">Saved in Windows Credential Manager for your account only, and used only by Sentio.</span></label>
+      <button class="btn" id="saveKey">Save key</button><button class="btn" id="removeKey">Remove</button>
+    </div>
+    <div class="grid">
+      <label class="t"><span>Use Claude<span class="h">Insights, hover explanations and digests.</span></span><input class="sw" type="checkbox" data-k="ai.enabled"></label>
+      <label class="f">Model<select data-k="ai.model" id="model"></select></label>
+      <label class="f">Effort<select data-k="ai.effort" id="effort"></select><span class="h">Low is fastest and cheapest; higher thinks longer.</span></label>
+      <label class="f">Monthly budget (USD)<input type="number" min="0" step="0.5" data-k="ai.monthly_budget_usd"><span class="h">Sentio stops calling Claude once this is spent.</span></label>
+      <label class="t"><span>Explain on hover<span class="h">Rest the pointer on a CPU, Memory, Disk or GPU tile in the popup to ask about it.</span></span><input class="sw" type="checkbox" data-k="ai.hover_insights"></label>
+      <label class="f">Hover delay (ms)<input type="number" min="200" max="5000" step="100" data-k="ai.hover_delay_ms"></label>
+      <label class="t"><span>Speak up when critical<span class="h">One automatic insight per problem per hour.</span></span><input class="sw" type="checkbox" data-k="ai.auto_anomaly"></label>
+      <label class="f">Reuse answers for (s)<input type="number" min="0" max="3600" step="10" data-k="ai.cache_secs"></label>
+      <label class="f">Daily digest at<input type="time" data-k="ai.digest_daily_at"></label>
+      <label class="t"><span>Hourly digest<span class="h">Writes a short summary every hour.</span></span><input class="sw" type="checkbox" data-k="ai.digest_hourly"></label>
+    </div>
+    <div class="row"><div><div class="hint" style="margin:0">Spent this month</div><div class="money" id="spent">–</div></div><div class="hint" style="margin:0" id="chosen"></div></div>
+    <div style="display:flex;flex-direction:column;gap:10px;padding:16px;border-radius:16px;background:var(--tile)">
+      <div style="font-weight:600">Model check</div>
+      <div class="hint" style="margin:0">Runs the same six questions through Haiku 5.5 (low and medium effort), Sonnet 5.5 and Opus 5.5 (low effort) on this machine’s data, plus two cases with a known answer, then picks the cheapest one that scores within 0.05 of the best and answers in under 6 seconds.</div>
+      <div class="row"><button class="btn ai" id="checkBtn">Run model check</button><label class="t" style="min-height:0;gap:8px"><input type="checkbox" id="apply" checked> Make the pick my default</label><span class="hint" style="margin:0" id="estimate"></span></div>
+      <div id="checkOut"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Monitoring</h2>
+    <div class="grid">
+      <label class="f">Top items per resource<input type="number" min="1" max="20" data-k="top_n"></label>
+      <label class="f">Sample every (ms) while open<input type="number" min="500" max="10000" step="250" data-k="sample_ms_active"></label>
+      <label class="f">Sample every (ms) while hidden<input type="number" min="1000" max="60000" step="500" data-k="sample_ms_idle"></label>
+      <label class="f">Keep history (days)<input type="number" min="1" max="365" data-k="history_days"></label>
+    </div>
+  </section>
+
+  <section>
+    <h2>Alerts</h2>
+    <p class="hint">When a finding appears. Each must hold for a few seconds before it shows.</p>
+    <div class="grid">
+      <label class="f">Commit warning (%)<input type="number" min="50" max="99" data-k="alerts.commit_warn_pct"></label>
+      <label class="f">Commit critical (%)<input type="number" min="50" max="100" data-k="alerts.commit_crit_pct"></label>
+      <label class="f">Free RAM warning (%)<input type="number" min="1" max="50" data-k="alerts.ram_avail_warn_pct"></label>
+      <label class="f">CPU saturated (%)<input type="number" min="50" max="100" data-k="alerts.cpu_busy_pct"></label>
+      <label class="f">Disk latency warning (ms)<input type="number" min="5" max="1000" data-k="alerts.disk_latency_warn_ms"></label>
+      <label class="f">Disk latency critical (ms)<input type="number" min="5" max="5000" data-k="alerts.disk_latency_crit_ms"></label>
+      <label class="f">Free disk space warning (%)<input type="number" min="1" max="50" data-k="alerts.free_space_warn_pct"></label>
+      <label class="f">Idle dev server after (hours)<input type="number" min="1" max="72" data-k="alerts.idle_server_hours"></label>
+    </div>
+  </section>
+
+  <section>
+    <h2>Advanced</h2>
+    <div class="grid">
+      <label class="f">Port<input type="number" min="1024" max="65535" data-k="port"><span class="h">Applies after a restart.</span></label>
+      <div class="hint" style="margin:0">Settings are stored in <code>%USERPROFILE%\.sentio\config.json</code>.</div>
+    </div>
+  </section>
+</div>
+<div class="bar" id="bar"><div><span id="barMsg">Unsaved changes</span><button class="btn" id="revert">Revert</button><button class="btn primary" id="save">Save</button><button class="btn primary" id="restart" hidden>Restart now</button></div></div>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const THEMES = [['night','Sentio Night',['#07070D','#8C7BFF','#6BE4FF']],['day','Sentio Day',['#ECECF5','#5B47F0','#0FA3C9']],['tokyo','Tokyo Night',['#1A1B26','#7AA2F7','#BB9AF7']],['mocha','Catppuccin Mocha',['#1E1E2E','#CBA6F7','#89B4FA']],['dracula','Dracula',['#282A36','#BD93F9','#FF79C6']],['nord','Nord',['#2E3440','#88C0D0','#B48EAD']],['github','GitHub Dark',['#0D1117','#388BFD','#A371F7']]];
+let saved, draft, meta, restartNeeded = false, flashTimer;
+const post = (url, body) => fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Sentio': '1'}, body: JSON.stringify(body)}).then(r => r.json());
+const DOWN = 'Sentio is not answering. Start it again, then reload this page.';
+const get = (o, k) => k.split('.').reduce((a, p) => a?.[p], o);
+const set = (o, k, v) => { const ps = k.split('.'); const last = ps.pop(); ps.reduce((a, p) => a[p], o)[last] = v; };
+
+async function load() {
+  meta = await (await fetch('/api/config')).json();
+  saved = meta.config; draft = structuredClone(saved);
+  $('#model').innerHTML = meta.models.map(m => `<option value="${m.id}">${esc(m.label)} · $${m.input}/$${m.output} per M tokens</option>`).join('');
+  if (!meta.models.some(m => m.id === saved.ai.model)) $('#model').insertAdjacentHTML('beforeend', `<option value="${esc(saved.ai.model)}">${esc(saved.ai.model)}</option>`);
+  $('#effort').innerHTML = meta.efforts.map(e => `<option value="${e}">${e[0].toUpperCase() + e.slice(1)}</option>`).join('');
+  restartNeeded = saved.port !== meta.running_port;
+  fill(); status(meta.ai); hotkeyStatus(); estimate();
+}
+function hotkeyStatus() { $('#hotkeyError').textContent = meta.hotkey_error || ''; }
+
+function fill() {
+  document.documentElement.dataset.theme = draft.ui.theme; document.documentElement.dataset.motion = draft.ui.motion;
+  document.querySelectorAll('[data-k]').forEach(el => { const v = get(draft, el.dataset.k); if (el.type === 'checkbox') el.checked = !!v; else el.value = v ?? ''; });
+  $('#themes').innerHTML = THEMES.map(([id, name, c]) => `<button class="th ${draft.ui.theme === id ? 'on' : ''}" data-theme-id="${id}"><span class="sw3">${c.map(x => `<i style="background:${x}"></i>`).join('')}</span>${esc(name)}</button>`).join('');
+  dirty();
+}
+
+function status(a) {
+  $('#spent').textContent = `$${(a.spent_usd || 0).toFixed(3)} of $${a.budget_usd}`;
+  $('#chosen').textContent = `Current default: ${a.model} at ${a.effort} effort · ${a.chosen_by || ''}`;
+  $('#aiState').innerHTML = a.credentials ? `<span class="ok">Claude credentials found${a.key_hint ? ' (saved key ' + esc(a.key_hint) + ')' : ''}.</span> ${a.calls} calls this month.` : `<span class="warn">No Claude credentials yet.</span> Paste an API key below, or run <code>ant auth login</code>.`;
+  $('#removeKey').style.display = a.key_hint ? '' : 'none';
+  $('#checkBtn').disabled = !a.credentials;
+}
+
+const isDirty = () => JSON.stringify(draft) !== JSON.stringify(saved);
+// The bar says one thing at a time: unsaved edits, or a restart still to do.
+function dirty(message) {
+  const d = isDirty();
+  clearTimeout(flashTimer);
+  $('#barMsg').innerHTML = message || (d ? 'Unsaved changes' : restartNeeded ? 'Saved. Restart to apply the port or tray change.' : '');
+  $('#revert').hidden = $('#save').hidden = !d;
+  $('#restart').hidden = d || !restartNeeded;
+  $('#bar').classList.toggle('show', d || restartNeeded || !!message);
+}
+function invalid() {
+  for (const el of document.querySelectorAll('input[type=number][data-k]')) {
+    const v = Number(el.value), min = Number(el.min), max = el.max ? Number(el.max) : Infinity;
+    const name = el.closest('label').firstChild.textContent.trim();
+    if (el.value === '' || v < min || v > max || (el.dataset.k !== 'ai.monthly_budget_usd' && !Number.isInteger(v)))
+      return { el, text: `${name}: enter ${max === Infinity ? `${min} or more` : `a whole number from ${min} to ${max}`}.` };
+  }
+}
+window.addEventListener('beforeunload', e => { if (saved && isDirty()) e.preventDefault(); });
+
+document.addEventListener('input', e => {
+  const k = e.target.dataset.k; if (!k) return;
+  let v = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+  if (e.target.type === 'number') v = e.target.step && !Number.isInteger(+e.target.step) ? parseFloat(v) : parseInt(v, 10);
+  if (Number.isNaN(v)) return;
+  set(draft, k, v);
+  if (k === 'ui.motion') document.documentElement.dataset.motion = v;
+  dirty();
+});
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-theme-id]'); if (!t) return;
+  draft.ui.theme = t.dataset.themeId; fill();
+});
+$('#revert').onclick = () => { draft = structuredClone(saved); fill(); };
+$('#save').onclick = async () => {
+  const bad = invalid();
+  if (bad) { bad.el.focus(); return dirty(`<span class="bad">${esc(bad.text)}</span>`); }
+  try {
+    const j = await post('/api/config', draft);
+    if (j.error) return dirty(`<span class="bad">${esc(j.error)}</span>`);
+    saved = j.config; draft = structuredClone(saved); restartNeeded = j.restart_needed; fill();
+    if (!restartNeeded) { dirty('<span class="ok">Saved</span>'); flashTimer = setTimeout(() => dirty(), 2000); }
+    // The tray registers a new shortcut within a second.
+    setTimeout(async () => { meta = await (await fetch('/api/config')).json(); status(meta.ai); hotkeyStatus(); }, 1500);
+  } catch { dirty(`<span class="bad">${DOWN}</span>`); }
+};
+$('#restart').onclick = async () => {
+  const port = saved.port, sleep = ms => new Promise(r => setTimeout(r, ms));
+  try {
+    const old = (await (await fetch('/api/ping')).json()).pid;
+    const j = await post('/api/restart', {}); if (j.error) throw new Error(j.error);
+    restartNeeded = false; dirty('Restarting…');
+    for (let i = 0; i < 40; i++) {
+      await sleep(500);
+      try {
+        if (port !== meta.running_port) { await fetch(`http://127.0.0.1:${port}/api/ping`, {mode: 'no-cors'}); return location.replace(`http://127.0.0.1:${port}/settings`); }
+        if ((await (await fetch('/api/ping')).json()).pid !== old) return location.reload();
+      } catch {}
+    }
+    dirty(`<span class="bad">${DOWN}</span>`);
+  } catch (e) { dirty(`<span class="bad">${esc(e.message)}</span>`); }
+};
+
+async function estimate() {
+  const j = await (await fetch('/api/ai/check')).json();
+  if (j.estimate) $('#estimate').textContent = `${j.estimate.calls} calls, about $${j.estimate.estimate_usd} from your budget`;
+  if (j.last && j.last.candidates) showCheck(j.last);
+}
+function showCheck(r) {
+  const pick = r.pick || {};
+  $('#checkOut').innerHTML = `<table><tr><th>Model</th><th>Effort</th><th class="n">Score</th><th class="n">Avg time</th><th class="n">Cost / insight</th><th class="n">Failed</th></tr>${r.candidates.map(c => `<tr class="${c.model === pick.model && c.effort === pick.effort ? 'pick' : ''}"><td>${esc(c.model)}${c.model === pick.model && c.effort === pick.effort ? ' ✓' : ''}</td><td>${esc(c.effort)}</td><td class="n">${c.score.toFixed(2)}</td><td class="n">${c.avg_seconds.toFixed(1)} s</td><td class="n">$${c.cost_per_insight.toFixed(5)}</td><td class="n">${c.failures}</td></tr>`).join('')}</table><div class="hint" style="margin:8px 0 0">${esc(r.at)} · rule: ${esc(r.rule)}${r.applied ? ' · applied as your default' : ''}</div>`;
+}
+$('#checkBtn').onclick = async () => {
+  const b = $('#checkBtn'); b.disabled = true; b.textContent = 'Checking… (about a minute)';
+  try {
+    const r = await fetch('/api/ai/check', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Sentio': '1'}, body: JSON.stringify({confirm: true, apply: $('#apply').checked})});
+    const j = await r.json(); if (j.error) throw new Error(j.error);
+    showCheck(j);
+    // Refresh what the check may have changed without discarding unsaved edits.
+    meta = await (await fetch('/api/config')).json();
+    for (const k of ['model', 'effort', 'chosen_by']) { if (draft.ai[k] === saved.ai[k]) draft.ai[k] = meta.config.ai[k]; saved.ai[k] = meta.config.ai[k]; }
+    fill(); status(meta.ai);
+  } catch (e) { $('#checkOut').innerHTML = `<div class="bad">${esc(e.message)}</div>`; }
+  b.disabled = false; b.textContent = 'Run model check';
+};
+async function saveKey(key) {
+  const r = await fetch('/api/ai/key', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Sentio': '1'}, body: JSON.stringify({key})});
+  const j = await r.json();
+  $('#apiKey').value = '';
+  if (j.error) { $('#keyHint').innerHTML = `<span class="bad">${esc(j.error)}</span>`; return; }
+  $('#keyHint').textContent = key ? 'Saved. Claude insights are on; the model check will run once by itself within a minute.' : 'Key removed.';
+  status(j); estimate();
+}
+$('#saveKey').onclick = () => { const k = $('#apiKey').value.trim(); if (k) saveKey(k); };
+$('#removeKey').onclick = () => saveKey('');
+load().catch(() => dirty(`<span class="bad">${DOWN}</span>`));
+</script>
+</body>
+</html>

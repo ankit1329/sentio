@@ -1,0 +1,38 @@
+#pragma code_page(65001)
+1 ICON "sentio-app.ico"
+
+// Tray icons: 10-14 dark taskbar, 20-24 light taskbar (idle, calm, busy, strained, critical)
+10 ICON "sentio-tray-idle-dark-taskbar.ico"
+11 ICON "sentio-tray-calm-dark-taskbar.ico"
+12 ICON "sentio-tray-busy-dark-taskbar.ico"
+13 ICON "sentio-tray-strained-dark-taskbar.ico"
+14 ICON "sentio-tray-critical-dark-taskbar.ico"
+20 ICON "sentio-tray-idle-light-taskbar.ico"
+21 ICON "sentio-tray-calm-light-taskbar.ico"
+22 ICON "sentio-tray-busy-light-taskbar.ico"
+23 ICON "sentio-tray-strained-light-taskbar.ico"
+24 ICON "sentio-tray-critical-light-taskbar.ico"
+
+1 VERSIONINFO
+FILEVERSION 0,1,0,0
+PRODUCTVERSION 0,1,0,0
+FILEOS 0x40004
+FILETYPE 0x1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "ProductName", "Sentio"
+      VALUE "FileDescription", "Sentio resource monitor"
+      VALUE "CompanyName", "Sentio"
+      VALUE "FileVersion", "0.1.0"
+      VALUE "ProductVersion", "0.1.0"
+      VALUE "OriginalFilename", "sentio.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

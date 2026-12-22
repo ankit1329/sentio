@@ -1,0 +1,570 @@
+//! Thin, allocation-conscious wrappers over the Windows APIs the collector needs.
+//! Everything here is read-only: nothing opens a process for anything but querying.
+
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::mem::{size_of, zeroed};
+use std::ptr::{null, null_mut};
+
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    GetExtendedTcpTable, MIB_TCP_STATE_ESTAB, MIB_TCP_STATE_LISTEN, MIB_TCP_STATE_TIME_WAIT,
+    MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
+};
+use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
+use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+use windows_sys::Win32::System::Performance::{
+    PdhAddEnglishCounterW, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
+    PdhGetFormattedCounterValue, PdhOpenQueryW, PDH_FMT_COUNTERVALUE, PDH_FMT_COUNTERVALUE_ITEM_W,
+    PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
+};
+use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows_sys::Win32::System::ProcessStatus::{GetPerformanceInfo, PERFORMANCE_INFORMATION};
+use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_VM_READ,
+};
+
+// ---------------------------------------------------------------- ntdll
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtQuerySystemInformation(class: u32, info: *mut c_void, len: u32, ret_len: *mut u32) -> i32;
+    fn NtQueryInformationProcess(h: HANDLE, class: u32, info: *mut c_void, len: u32, ret: *mut u32) -> i32;
+}
+
+const SYSTEM_PROCESS_INFORMATION_CLASS: u32 = 5;
+const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004u32 as i32;
+
+#[repr(C)]
+struct UnicodeString {
+    length: u16,
+    maximum_length: u16,
+    buffer: *mut u16,
+}
+
+/// x64 layout of SYSTEM_PROCESS_INFORMATION (stable since Windows 7).
+#[repr(C)]
+struct SystemProcessInformation {
+    next_entry_offset: u32,
+    number_of_threads: u32,
+    working_set_private_size: i64,
+    hard_fault_count: u32,
+    number_of_threads_high_watermark: u32,
+    cycle_time: u64,
+    create_time: i64,
+    user_time: i64,
+    kernel_time: i64,
+    image_name: UnicodeString,
+    base_priority: i32,
+    unique_process_id: usize,
+    inherited_from_unique_process_id: usize,
+    handle_count: u32,
+    session_id: u32,
+    unique_process_key: usize,
+    peak_virtual_size: usize,
+    virtual_size: usize,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+    private_page_count: usize,
+    read_operation_count: i64,
+    write_operation_count: i64,
+    other_operation_count: i64,
+    read_transfer_count: i64,
+    write_transfer_count: i64,
+    other_transfer_count: i64,
+}
+
+/// Raw, cumulative counters for one process, straight from the kernel.
+#[derive(Clone, Debug)]
+pub struct ProcRaw {
+    pub pid: u32,
+    pub ppid: u32,
+    pub name: String,
+    pub threads: u32,
+    pub handles: u32,
+    /// FILETIME (100 ns since 1601) – also the identity that survives pid reuse.
+    pub create_time: i64,
+    /// user + kernel, 100 ns units.
+    pub cpu_time: i64,
+    pub working_set: u64,
+    /// Private commit (what counts against the commit limit).
+    pub private_bytes: u64,
+    pub hard_faults: u32,
+    pub io_read: u64,
+    pub io_write: u64,
+}
+
+/// One call that returns every process with CPU, memory, handle and I/O counters.
+/// This is how Task Manager-class tools stay cheap: no per-process OpenProcess.
+pub struct ProcessSnapshotter {
+    buf: Vec<u64>,
+}
+
+impl ProcessSnapshotter {
+    pub fn new() -> Self {
+        Self { buf: vec![0u64; 512 * 1024 / 8] }
+    }
+
+    pub fn snapshot(&mut self) -> Vec<ProcRaw> {
+        loop {
+            let mut needed = 0u32;
+            let bytes = (self.buf.len() * 8) as u32;
+            let status = unsafe {
+                NtQuerySystemInformation(
+                    SYSTEM_PROCESS_INFORMATION_CLASS,
+                    self.buf.as_mut_ptr() as *mut c_void,
+                    bytes,
+                    &mut needed,
+                )
+            };
+            if status == STATUS_INFO_LENGTH_MISMATCH {
+                let want = (needed as usize).max(bytes as usize) + 64 * 1024;
+                self.buf = vec![0u64; want / 8 + 1];
+                continue;
+            }
+            if status < 0 {
+                return Vec::new();
+            }
+            break;
+        }
+
+        let mut out = Vec::with_capacity(512);
+        let base = self.buf.as_ptr() as *const u8;
+        let mut offset = 0usize;
+        loop {
+            let p = unsafe { &*(base.add(offset) as *const SystemProcessInformation) };
+            let pid = p.unique_process_id as u32;
+            if pid != 0 {
+                let name = if p.image_name.buffer.is_null() || p.image_name.length == 0 {
+                    if pid == 4 { "System".to_string() } else { format!("pid {pid}") }
+                } else {
+                    let s = unsafe {
+                        std::slice::from_raw_parts(p.image_name.buffer, (p.image_name.length / 2) as usize)
+                    };
+                    String::from_utf16_lossy(s)
+                };
+                out.push(ProcRaw {
+                    pid,
+                    ppid: p.inherited_from_unique_process_id as u32,
+                    name,
+                    threads: p.number_of_threads,
+                    handles: p.handle_count,
+                    create_time: p.create_time,
+                    cpu_time: p.user_time + p.kernel_time,
+                    working_set: p.working_set_size as u64,
+                    private_bytes: p.pagefile_usage as u64,
+                    hard_faults: p.hard_fault_count,
+                    io_read: p.read_transfer_count.max(0) as u64,
+                    io_write: p.write_transfer_count.max(0) as u64,
+                });
+            }
+            if p.next_entry_offset == 0 {
+                break;
+            }
+            offset += p.next_entry_offset as usize;
+        }
+        out
+    }
+}
+
+// ---------------------------------------------------------------- process details
+
+#[derive(Clone, Debug, Default)]
+pub struct ProcDetail {
+    pub path: Option<String>,
+    pub cmdline: Option<String>,
+    pub cwd: Option<String>,
+}
+
+struct OwnedHandle(HANDLE);
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+/// Full image path, and – when `peb` is true – command line and working directory,
+/// read from the target's PEB. Fails quietly for protected or elevated processes.
+pub fn proc_detail(pid: u32, peb: bool) -> ProcDetail {
+    let mut d = ProcDetail::default();
+    let access = if peb { PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ } else { PROCESS_QUERY_LIMITED_INFORMATION };
+    let mut h = unsafe { OpenProcess(access, 0, pid) };
+    let mut can_read = peb;
+    if h.is_null() && peb {
+        h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        can_read = false;
+    }
+    if h.is_null() {
+        return d;
+    }
+    let h = OwnedHandle(h);
+
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    if unsafe { QueryFullProcessImageNameW(h.0, 0, buf.as_mut_ptr(), &mut len) } != 0 {
+        d.path = Some(String::from_utf16_lossy(&buf[..len as usize]));
+    }
+    if !can_read {
+        return d;
+    }
+
+    // PROCESS_BASIC_INFORMATION: PebBaseAddress sits at offset 8 on x64.
+    let mut pbi = [0usize; 6];
+    let st = unsafe {
+        NtQueryInformationProcess(h.0, 0, pbi.as_mut_ptr() as *mut c_void, size_of::<[usize; 6]>() as u32, null_mut())
+    };
+    if st < 0 || pbi[1] == 0 {
+        return d;
+    }
+    let peb_addr = pbi[1];
+    let Some(params) = read_usize(h.0, peb_addr + 0x20) else { return d };
+    d.cwd = read_unicode_string(h.0, params + 0x38, 2048).map(|s| s.trim_end_matches('\\').to_string());
+    d.cmdline = read_unicode_string(h.0, params + 0x70, 8192);
+    d
+}
+
+fn read_usize(h: HANDLE, addr: usize) -> Option<usize> {
+    let mut v = 0usize;
+    let ok = unsafe {
+        ReadProcessMemory(h, addr as *const c_void, &mut v as *mut usize as *mut c_void, size_of::<usize>(), null_mut())
+    };
+    (ok != 0).then_some(v)
+}
+
+fn read_unicode_string(h: HANDLE, addr: usize, cap_bytes: usize) -> Option<String> {
+    let mut us = [0u8; 16];
+    let ok = unsafe { ReadProcessMemory(h, addr as *const c_void, us.as_mut_ptr() as *mut c_void, 16, null_mut()) };
+    if ok == 0 {
+        return None;
+    }
+    let len = u16::from_le_bytes([us[0], us[1]]) as usize;
+    let ptr = usize::from_le_bytes(us[8..16].try_into().ok()?);
+    if len == 0 || ptr == 0 {
+        return None;
+    }
+    let len = len.min(cap_bytes) & !1;
+    let mut wide = vec![0u16; len / 2];
+    let ok = unsafe { ReadProcessMemory(h, ptr as *const c_void, wide.as_mut_ptr() as *mut c_void, len, null_mut()) };
+    (ok != 0).then(|| String::from_utf16_lossy(&wide))
+}
+
+// ---------------------------------------------------------------- PDH
+
+const PDH_FMT_NOCAP100: u32 = 0x8000;
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// A PDH query. Counter paths are English, so it works on any display language.
+pub struct Pdh {
+    q: PDH_HQUERY,
+    counters: Vec<(&'static str, PDH_HCOUNTER)>,
+    arr: Vec<u64>,
+}
+
+unsafe impl Send for Pdh {}
+
+impl Pdh {
+    pub fn new() -> Option<Self> {
+        let mut q: PDH_HQUERY = null_mut();
+        let st = unsafe { PdhOpenQueryW(null(), 0, &mut q) };
+        (st == 0).then(|| Self { q, counters: Vec::new(), arr: vec![0u64; 4096] })
+    }
+
+    pub fn add(&mut self, key: &'static str, path: &str) -> bool {
+        let mut c: PDH_HCOUNTER = null_mut();
+        let w = wide(path);
+        let st = unsafe { PdhAddEnglishCounterW(self.q, w.as_ptr(), 0, &mut c) };
+        if st == 0 {
+            self.counters.push((key, c));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn collect(&self) {
+        unsafe { PdhCollectQueryData(self.q) };
+    }
+
+    fn handle(&self, key: &str) -> Option<PDH_HCOUNTER> {
+        self.counters.iter().find(|(k, _)| *k == key).map(|(_, c)| *c)
+    }
+
+    pub fn value(&self, key: &str) -> Option<f64> {
+        let c = self.handle(key)?;
+        let mut v: PDH_FMT_COUNTERVALUE = unsafe { zeroed() };
+        let st = unsafe { PdhGetFormattedCounterValue(c, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, null_mut(), &mut v) };
+        if st != 0 || v.CStatus > 1 {
+            return None;
+        }
+        Some(unsafe { v.Anonymous.doubleValue })
+    }
+
+    /// Every instance of a wildcard counter, as (instance name, value).
+    pub fn array(&mut self, key: &str) -> Vec<(String, f64)> {
+        let Some(c) = self.handle(key) else { return Vec::new() };
+        let mut out = Vec::new();
+        for _ in 0..3 {
+            let mut size = (self.arr.len() * 8) as u32;
+            let mut count = 0u32;
+            let st = unsafe {
+                PdhGetFormattedCounterArrayW(
+                    c,
+                    PDH_FMT_DOUBLE | PDH_FMT_NOCAP100,
+                    &mut size,
+                    &mut count,
+                    self.arr.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W,
+                )
+            };
+            if st == PDH_MORE_DATA {
+                self.arr = vec![0u64; size as usize / 8 + 64];
+                continue;
+            }
+            if st != 0 {
+                return out;
+            }
+            let items = unsafe {
+                std::slice::from_raw_parts(self.arr.as_ptr() as *const PDH_FMT_COUNTERVALUE_ITEM_W, count as usize)
+            };
+            out.reserve(items.len());
+            for it in items {
+                if it.FmtValue.CStatus > 1 || it.szName.is_null() {
+                    continue;
+                }
+                let name = unsafe { wide_ptr_to_string(it.szName) };
+                out.push((name, unsafe { it.FmtValue.Anonymous.doubleValue }));
+            }
+            return out;
+        }
+        out
+    }
+}
+
+unsafe fn wide_ptr_to_string(p: *const u16) -> String {
+    let mut n = 0usize;
+    unsafe {
+        while *p.add(n) != 0 {
+            n += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+    }
+}
+
+// ---------------------------------------------------------------- TCP
+
+#[derive(Clone, Debug, Default)]
+pub struct PidNet {
+    pub established: u32,
+    pub other: u32,
+    pub listen: Vec<u16>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TcpSummary {
+    pub per_pid: HashMap<u32, PidNet>,
+    pub established: u32,
+    pub time_wait: u32,
+    pub listening: u32,
+    pub total: u32,
+}
+
+pub fn tcp_summary() -> TcpSummary {
+    let mut s = TcpSummary::default();
+    for af in [2u32, 23u32] {
+        let mut size = 0u32;
+        unsafe { GetExtendedTcpTable(null_mut(), &mut size, 0, af, TCP_TABLE_OWNER_PID_ALL, 0) };
+        if size == 0 {
+            continue;
+        }
+        let mut buf = vec![0u32; size as usize / 4 + 256];
+        size = (buf.len() * 4) as u32;
+        let st = unsafe { GetExtendedTcpTable(buf.as_mut_ptr() as *mut c_void, &mut size, 0, af, TCP_TABLE_OWNER_PID_ALL, 0) };
+        if st != 0 {
+            continue;
+        }
+        let n = buf[0] as usize;
+        let rows = unsafe { (buf.as_ptr() as *const u8).add(4) };
+        for i in 0..n {
+            let (state, port, pid) = if af == 2 {
+                let r = unsafe { &*(rows as *const MIB_TCPROW_OWNER_PID).add(i) };
+                (r.dwState as i32, r.dwLocalPort, r.dwOwningPid)
+            } else {
+                let r = unsafe { &*(rows as *const MIB_TCP6ROW_OWNER_PID).add(i) };
+                (r.dwState as i32, r.dwLocalPort, r.dwOwningPid)
+            };
+            s.total += 1;
+            let port = u16::from_be((port & 0xFFFF) as u16);
+            let state = state as u32;
+            if state == MIB_TCP_STATE_TIME_WAIT as u32 {
+                s.time_wait += 1;
+                continue;
+            }
+            let e = s.per_pid.entry(pid).or_default();
+            if state == MIB_TCP_STATE_LISTEN as u32 {
+                s.listening += 1;
+                if !e.listen.contains(&port) {
+                    e.listen.push(port);
+                }
+            } else if state == MIB_TCP_STATE_ESTAB as u32 {
+                s.established += 1;
+                e.established += 1;
+            } else {
+                e.other += 1;
+            }
+        }
+    }
+    for v in s.per_pid.values_mut() {
+        v.listen.sort_unstable();
+    }
+    s
+}
+
+// ---------------------------------------------------------------- memory, power, volumes
+
+#[derive(Clone, Debug, Default)]
+pub struct PerfInfo {
+    pub commit_total: u64,
+    pub commit_limit: u64,
+    pub commit_peak: u64,
+    pub phys_total: u64,
+    pub phys_avail: u64,
+    pub system_cache: u64,
+    pub kernel_paged: u64,
+    pub kernel_nonpaged: u64,
+    pub handles: u32,
+    pub processes: u32,
+    pub threads: u32,
+}
+
+pub fn perf_info() -> PerfInfo {
+    let mut p: PERFORMANCE_INFORMATION = unsafe { zeroed() };
+    p.cb = size_of::<PERFORMANCE_INFORMATION>() as u32;
+    if unsafe { GetPerformanceInfo(&mut p, p.cb) } == 0 {
+        return PerfInfo::default();
+    }
+    let pg = p.PageSize as u64;
+    PerfInfo {
+        commit_total: p.CommitTotal as u64 * pg,
+        commit_limit: p.CommitLimit as u64 * pg,
+        commit_peak: p.CommitPeak as u64 * pg,
+        phys_total: p.PhysicalTotal as u64 * pg,
+        phys_avail: p.PhysicalAvailable as u64 * pg,
+        system_cache: p.SystemCache as u64 * pg,
+        kernel_paged: p.KernelPaged as u64 * pg,
+        kernel_nonpaged: p.KernelNonpaged as u64 * pg,
+        handles: p.HandleCount,
+        processes: p.ProcessCount,
+        threads: p.ThreadCount,
+    }
+}
+
+/// (on AC power, battery percent if a battery exists)
+pub fn power() -> (bool, Option<u8>) {
+    let mut s: SYSTEM_POWER_STATUS = unsafe { zeroed() };
+    if unsafe { GetSystemPowerStatus(&mut s) } == 0 {
+        return (true, None);
+    }
+    let battery = (s.BatteryFlag != 128 && s.BatteryFlag != 255 && s.BatteryLifePercent <= 100).then_some(s.BatteryLifePercent);
+    (s.ACLineStatus != 0, battery)
+}
+
+/// Fixed volumes as (mount, free bytes, total bytes).
+pub fn volumes() -> Vec<(String, u64, u64)> {
+    let mask = unsafe { GetLogicalDrives() };
+    let mut out = Vec::new();
+    for i in 0..26u32 {
+        if mask & (1 << i) == 0 {
+            continue;
+        }
+        let root = format!("{}:\\", (b'A' + i as u8) as char);
+        let w = wide(&root);
+        if unsafe { GetDriveTypeW(w.as_ptr()) } != 3 {
+            continue; // DRIVE_FIXED only
+        }
+        let (mut avail, mut total, mut free) = (0u64, 0u64, 0u64);
+        if unsafe { GetDiskFreeSpaceExW(w.as_ptr(), &mut avail, &mut total, &mut free) } != 0 && total > 0 {
+            out.push((root[..2].to_string(), avail, total));
+        }
+    }
+    out
+}
+
+/// Hands resident pages back to Windows. Called while nobody is watching, so the
+/// service's working set reflects what it uses, not what it touched at startup.
+pub fn trim_working_set() {
+    unsafe {
+        windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet(
+            windows_sys::Win32::System::Threading::GetCurrentProcess(),
+        );
+    }
+}
+
+pub fn uptime_secs() -> u64 {
+    unsafe { GetTickCount64() / 1000 }
+}
+
+pub fn filetime_to_unix(ft: i64) -> u64 {
+    // 100 ns intervals since 1601-01-01 -> seconds since 1970-01-01
+    ((ft / 10_000_000) - 11_644_473_600).max(0) as u64
+}
+
+// ---------------------------------------------------------------- autostart
+
+/// Whether Sentio has a per-user Run entry.
+pub fn autostart_enabled() -> bool {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
+    let val = wide("Sentio");
+    let rc = unsafe { RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), val.as_ptr(), RRF_RT_REG_SZ, null_mut(), null_mut(), null_mut()) };
+    rc == 0
+}
+
+// ---------------------------------------------------------------- Credential Manager
+
+/// Reads a generic credential's secret (stored as UTF-8) for the signed-in user.
+pub fn cred_read(target: &str) -> Option<String> {
+    use windows_sys::Win32::Security::Credentials::{CredFree, CredReadW, CREDENTIALW, CRED_TYPE_GENERIC};
+    let t = wide(target);
+    let mut p: *mut CREDENTIALW = null_mut();
+    if unsafe { CredReadW(t.as_ptr(), CRED_TYPE_GENERIC, 0, &mut p) } == 0 || p.is_null() {
+        return None;
+    }
+    let c = unsafe { &*p };
+    let bytes = unsafe { std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize) }.to_vec();
+    unsafe { CredFree(p as *const c_void) };
+    String::from_utf8(bytes).ok()
+}
+
+/// Saves a generic credential, encrypted by Windows for this user on this machine.
+pub fn cred_write(target: &str, user: &str, secret: &str) -> bool {
+    use windows_sys::Win32::Security::Credentials::{CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC};
+    let mut t = wide(target);
+    let mut u = wide(user);
+    let mut blob = secret.as_bytes().to_vec();
+    let mut c: CREDENTIALW = unsafe { zeroed() };
+    c.Type = CRED_TYPE_GENERIC;
+    c.TargetName = t.as_mut_ptr();
+    c.UserName = u.as_mut_ptr();
+    c.CredentialBlobSize = blob.len() as u32;
+    c.CredentialBlob = blob.as_mut_ptr();
+    c.Persist = CRED_PERSIST_LOCAL_MACHINE;
+    unsafe { CredWriteW(&c, 0) != 0 }
+}
+
+pub fn cred_delete(target: &str) {
+    use windows_sys::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
+    let t = wide(target);
+    unsafe { CredDeleteW(t.as_ptr(), CRED_TYPE_GENERIC, 0) };
+}

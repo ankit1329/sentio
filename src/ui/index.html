@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sentio</title><link rel="icon" id="fav" href="/favicon.svg"><link rel="stylesheet" href="/themes.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:13px/1.45 system-ui,Segoe UI,sans-serif}
+header{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:10px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.pill{padding:2px 10px;border-radius:999px;font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
+#headline{font-size:15px;font-weight:600;flex:1;min-width:240px}
+header select,header button,button{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font:inherit;cursor:pointer}
+button:hover{border-color:var(--accent)}
+button:disabled{opacity:.5;cursor:default}
+main{padding:12px 16px;display:grid;gap:12px}
+.row{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-width:0}
+.card h3{margin:0 0 6px;font-size:12px;font-weight:600;color:var(--dim);text-transform:uppercase;letter-spacing:.05em;display:flex;justify-content:space-between;align-items:center;gap:6px}
+.big{font-size:22px;font-weight:600}
+.sub{color:var(--dim);font-size:12px}
+.kv{display:flex;justify-content:space-between;gap:8px;font-size:12px}
+.kv span:first-child{color:var(--dim)}.kv span:last-child{text-align:right}
+.bar{height:4px;background:var(--line);border-radius:2px;overflow:hidden;margin:3px 0 2px}
+.bar i{display:block;height:100%;background:var(--accent)}
+canvas.spark{width:100%;height:28px;display:block}
+.item{display:grid;grid-template-columns:1fr auto;gap:2px 8px;padding:5px 4px;border-radius:5px;cursor:pointer}
+.item:hover{background:var(--tile-hover)}
+.item .name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item .val{font-variant-numeric:tabular-nums;font-weight:600;text-align:right}
+.item .meta{grid-column:1/-1;color:var(--dim);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.item canvas{grid-column:1/-1;height:16px;width:100%}
+.count{display:inline-block;margin-left:6px;padding:0 6px;border-radius:9px;background:var(--track);color:var(--dim);font-size:11px}
+.finding{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;padding:6px 8px;border-left:3px solid var(--dim);background:var(--tile);border-radius:4px;margin-bottom:6px}
+.finding.warn{border-color:var(--strained)}.finding.crit{border-color:var(--critical)}.finding.info{border-color:var(--accent)}
+.finding b{grid-column:2}.finding .sub{grid-column:2}
+.tops{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
+table{width:100%;border-collapse:collapse;font-size:12px}
+th,td{text-align:left;padding:4px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--dim);font-weight:500}
+td.n{text-align:right;font-variant-numeric:tabular-nums}
+#drawer{position:fixed;top:0;right:0;width:min(720px,100%);height:100%;background:var(--panel);border-left:1px solid var(--line);transform:translateX(100%);transition:transform .2s;z-index:10;overflow:auto;padding:14px}
+#drawer.open{transform:none}
+.insight{background:rgba(140,123,255,.08);border:1px solid rgba(140,123,255,.45);box-shadow:0 0 24px rgba(140,123,255,.15);border-radius:10px;padding:10px 12px;margin-top:8px}
+.insight ul{margin:6px 0 0 16px;padding:0}
+.err{color:var(--critical)}
+.mono{font-family:ui-monospace,Consolas,monospace;font-size:11px;word-break:break-all;color:var(--dim);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer}
+.mono.full{-webkit-line-clamp:unset}
+#drawer table{table-layout:fixed}#drawer td,#drawer th{overflow-wrap:anywhere;padding:4px}
+#drawer th:nth-child(1){width:36%}#drawer th:nth-child(2){width:8%}#drawer th:nth-child(3){width:9%}#drawer th:nth-child(4){width:11%}#drawer th:nth-child(5){width:10%}#drawer th:nth-child(6){width:10%}
+.noai [data-ask],.noai #askAll,.noai #genDigest,.noai #gAsk{display:none}
+.tabs button.on{border-color:var(--accent);color:var(--accent)}
+.brand{display:flex;align-items:center;gap:8px;font-weight:600;font-size:16px;letter-spacing:-.01em}.brand svg{width:26px;height:26px}#core{transition:fill .6s cubic-bezier(.2,.8,.2,1)}
+@keyframes breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.14)}}#core{transform-box:fill-box;transform-origin:center;animation:breathe 4.8s ease-in-out infinite}
+@media (prefers-reduced-motion: reduce){#core{animation:none}}
+</style>
+</head>
+<body>
+<header>
+  <span class="brand"><svg viewBox="0 0 512 512" aria-hidden="true"><defs><linearGradient id="ag" gradientUnits="userSpaceOnUse" x1="173" y1="48" x2="339" y2="464"><stop offset="0" stop-color="#6BE4FF"/><stop offset=".52" stop-color="#8C7BFF"/><stop offset="1" stop-color="#E07BFF"/></linearGradient></defs><path d="M337.95 87.97 A104 104 0 1 0 197.84 238.22" fill="none" stroke="url(#ag)" stroke-width="58" stroke-linecap="round"/><path d="M174.05 424.03 A104 104 0 1 0 314.16 273.78" fill="none" stroke="url(#ag)" stroke-width="58" stroke-linecap="round"/><circle id="core" cx="256" cy="256" r="40" fill="#F5F5FB"/></svg>sentio</span>
+  <span id="state" class="pill">…</span>
+  <span id="headline">Connecting…</span>
+  <label class="sub">Group by
+    <select id="mode"><option value="app">App</option><option value="project">Project</option><option value="process">Process</option></select>
+  </label>
+  <label class="sub">Top
+    <select id="topn"><option>3</option><option>5</option><option>10</option></select>
+  </label>
+  <button id="askAll">Ask Claude</button>
+  <a href="/settings" style="color:var(--dim);font-size:12px">Settings</a>
+  <span id="self" class="sub"></span>
+</header>
+<main>
+  <div id="insightBox"></div>
+  <div id="findings"></div>
+  <div class="row" id="vitals"></div>
+  <div class="tops" id="tops"></div>
+  <div class="row">
+    <div class="card"><h3>Listening ports <button id="refreshPorts">↻</button></h3><div id="ports" class="sub">…</div></div>
+    <div class="card"><h3>Digest
+        <span class="tabs"><button data-p="hour">Last hour</button><button data-p="day" class="on">Today</button><button id="genDigest">Write with Claude</button></span></h3>
+      <div id="digest" class="sub">…</div></div>
+  </div>
+  <div class="card"><h3>AI usage</h3><div id="budget" class="sub">…</div></div>
+</main>
+<aside id="drawer"></aside>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmtB = v => { v = +v || 0; const a = Math.abs(v);
+  return a >= 1073741824 ? (v/1073741824).toFixed(1)+' GB' : a >= 1048576 ? (v/1048576).toFixed(0)+' MB' : a >= 1024 ? (v/1024).toFixed(0)+' KB' : v.toFixed(0)+' B'; };
+const pct = v => (+v || 0).toFixed(0) + '%';
+const colors = {calm:'var(--calm)',busy:'var(--busy)',strained:'var(--strained)',critical:'var(--critical)'};
+const TITLES = {cpu:'CPU',memory:'Memory (private commit)',io:'Disk & file I/O',gpu:'GPU',faults:'Hard page faults',handles:'Handles',net:'TCP connections'};
+let mode = 'app', topn = '5', es, last, digestPeriod = 'day';
+const ring = {cpu:[],commit:[],disk:[],gpu:[],net:[]};
+
+function spark(c, data, color, max) {
+  if (!c) return; const w = c.width = c.clientWidth * devicePixelRatio, h = c.height = c.clientHeight * devicePixelRatio;
+  const x = c.getContext('2d'); x.clearRect(0,0,w,h); if (!data || data.length < 2) return;
+  const m = max || Math.max(...data, 1e-9); x.beginPath();
+  data.forEach((v,i) => { const px = i/(data.length-1)*w, py = h - Math.min(v/m,1)*(h-2) - 1; i ? x.lineTo(px,py) : x.moveTo(px,py); });
+  x.strokeStyle = color || '#6ea8fe'; x.lineWidth = 1.5*devicePixelRatio; x.stroke();
+}
+
+// The core of the mark, the favicon and the tab title all carry the machine's state.
+const STATE_COLOR = {calm:'#3EE6B0',busy:'#FFD166',strained:'#FF9F43',critical:'#FF4D6D'};
+let lastState;
+function setState(st) {
+  if (st === lastState) return; lastState = st;
+  const c = STATE_COLOR[st] || '#F5F5FB';
+  $('#core').setAttribute('fill', c);
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><defs><linearGradient id='g' x1='20' y1='6' x2='44' y2='58' gradientUnits='userSpaceOnUse'><stop offset='0' stop-color='%236BE4FF'/><stop offset='.52' stop-color='%238C7BFF'/><stop offset='1' stop-color='%23E07BFF'/></linearGradient></defs><rect width='64' height='64' rx='14' fill='%230F0F19'/><path d='M41.77 11.97 A12.4 12.4 0 1 0 25.07 29.88' fill='none' stroke='url(%23g)' stroke-width='7.6' stroke-linecap='round'/><path d='M22.23 52.03 A12.4 12.4 0 1 0 38.93 34.12' fill='none' stroke='url(%23g)' stroke-width='7.6' stroke-linecap='round'/><circle cx='32' cy='32' r='6.4' fill='${c.replace('#', '%23')}'/></svg>`;
+  $('#fav').href = 'data:image/svg+xml,' + svg;
+}
+
+function connect() {
+  es && es.close();
+  es = new EventSource(`/api/stream?mode=${mode}&top=${topn}`);
+  es.onmessage = e => render(JSON.parse(e.data));
+  es.onerror = () => { $('#headline').textContent = 'Disconnected — retrying…'; };
+}
+
+function render(v) {
+  last = v; const s = v.system, h = v.headline;
+  if (v.ui) { document.documentElement.dataset.theme = v.ui.theme; document.documentElement.dataset.motion = v.ui.motion; }
+  $('#state').textContent = h.state; $('#state').style.background = colors[h.state]; $('#state').style.color = '#111';
+  $('#headline').textContent = h.text;
+  $('#self').textContent = `Sentio: ${v.me.cpu.toFixed(2)}% cpu · ${fmtB(v.me.private)} · ${v.me.sample_ms} ms`;
+  document.title = `${h.state} · Sentio`;
+  setState(h.state);
+
+  const push = (k, val) => { ring[k].push(val); if (ring[k].length > 120) ring[k].shift(); };
+  const d = s.disks.slice().sort((a,b) => (b.active + b.latency_ms*2) - (a.active + a.latency_ms*2))[0] || {};
+  const commitPct = s.mem.commit / s.mem.commit_limit * 100;
+  push('cpu', s.cpu.util); push('commit', commitPct); push('disk', d.active || 0); push('gpu', s.gpu.util); push('net', s.net.rx_bps + s.net.tx_bps);
+
+  $('#findings').innerHTML = v.findings.map(f => `<div class="finding ${f.level}"><span class="pill" style="background:${f.level==='crit'?'var(--critical)':f.level==='warn'?'var(--strained)':'var(--accent)'};color:#111">${f.level}</span>
+    <b>${esc(f.title)}</b><span class="sub">${esc(f.detail)}${f.culprits.length ? ' — ' + f.culprits.map(esc).join(', ') : ''}</span></div>`).join('');
+
+  const card = (title, big, sub, rows, key, max) => `<div class="card"><h3>${title}</h3><div class="big">${big}</div><div class="sub">${sub}</div>
+     <canvas class="spark" data-k="${key}" data-max="${max||''}"></canvas>${rows.map(([k,val]) => `<div class="kv"><span>${k}</span><span>${val}</span></div>`).join('')}</div>`;
+  const vols = s.volumes.map(x => [x.mount + ' free', `${fmtB(x.free)} (${pct(x.free/x.total*100)})`]);
+  $('#vitals').innerHTML =
+    card('CPU', pct(s.cpu.util), `${s.cpu.cores} cores · busiest core ${pct(s.cpu.max_core)}`, [['Clock vs base', pct(s.cpu.perf)], ['Run queue', s.cpu.queue.toFixed(0)], ['Processes', s.counts.processes], ['Threads', s.counts.threads]], 'cpu', 100) +
+    card('Memory', pct(commitPct) + ' <span class="sub">committed</span>', `${fmtB(s.mem.commit)} of ${fmtB(s.mem.commit_limit)} limit`, [['RAM available', `${fmtB(s.mem.avail)} of ${fmtB(s.mem.total)}`], ['Paging reads/s', s.mem.page_reads_s.toFixed(0)], ['File cache', fmtB(s.mem.cache)], ['Kernel (paged / non)', `${fmtB(s.mem.kernel_paged)} / ${fmtB(s.mem.kernel_nonpaged)}`]], 'commit', 100) +
+    card('Disk', `${pct(d.active)} <span class="sub">busy</span>`, `${esc(d.name||'')} · ${(d.latency_ms||0).toFixed(1)} ms latency`, [...s.disks.map(x => [`${esc(x.name)} ${x.latency_ms.toFixed(1)} ms`, `R ${fmtB(x.read_bps)}/s · W ${fmtB(x.write_bps)}/s`]), ...vols], 'disk', 100) +
+    card('GPU & network', pct(s.gpu.util) + ` <span class="sub">${esc(s.gpu.engine)}</span>`, `↓ ${fmtB(s.net.rx_bps)}/s · ↑ ${fmtB(s.net.tx_bps)}/s`, [['GPU memory (ded / shared)', `${fmtB(s.gpu.dedicated)} / ${fmtB(s.gpu.shared)}`], ['TCP established', s.net.established], ['TIME_WAIT', s.net.time_wait], ['Listening', s.net.listening], ['Handles', s.counts.handles], ['Power', s.on_ac ? 'AC' : `battery ${s.battery ?? ''}%`]], 'gpu', 100);
+  document.querySelectorAll('#vitals canvas').forEach(c => spark(c, ring[c.dataset.k], null, +c.dataset.max || null));
+
+  renderTops(v.tops);
+  renderBudget(v.ai);
+}
+
+// Keyed, in-place updates: rows keep their DOM node across ticks, so hover,
+// clicks and focus survive the 1 s refresh and rows move instead of blinking.
+const ORDER = ['cpu','memory','io','gpu','faults','net','handles'];
+function renderTops(tops) {
+  const root = $('#tops');
+  if (!root.children.length) root.innerHTML = ORDER.map(r =>
+    `<div class="card" data-res="${r}"><h3>${TITLES[r]} <button data-ask="${r}">Ask</button></h3><div class="aislot"></div><div class="list"></div><div class="sub empty">nothing measurable</div></div>`).join('');
+  for (const r of ORDER) {
+    const card = root.querySelector(`[data-res="${r}"]`), list = card.querySelector('.list'), items = tops[r] || [];
+    card.querySelector('.empty').style.display = items.length ? 'none' : '';
+    const keep = new Set(items.map(it => it.key));
+    [...list.children].forEach(el => { if (!keep.has(el.dataset.key)) el.remove(); });
+    items.forEach((it, i) => {
+      let el = [...list.children].find(e => e.dataset.key === it.key);
+      if (!el) {
+        el = document.createElement('div'); el.className = 'item'; el.dataset.key = it.key;
+        el.innerHTML = `<span class="name"></span><span class="val"></span><div class="bar" style="grid-column:1/-1"><i></i></div><span class="meta"></span><canvas></canvas>`;
+      }
+      el.dataset.label = it.label; el.title = it.label;
+      el.querySelector('.name').innerHTML = esc(it.label) + (it.count > 1 ? `<span class="count">${it.count}</span>` : '');
+      el.querySelector('.val').textContent = it.display;
+      el.querySelector('.bar i').style.width = Math.max(1, it.share * 100) + '%';
+      el.querySelector('.meta').textContent = it.members.length > 1 || it.count > 1 ? it.members.map(m => m.label).join(' · ') : (it.kind === 'process' ? 'pid ' + it.key.slice(2) : '');
+      if (list.children[i] !== el) list.insertBefore(el, list.children[i] || null);
+      spark(el.querySelector('canvas'), it.spark);
+    });
+  }
+}
+
+function renderBudget(ai) {
+  if (!ai) return;
+  document.body.classList.toggle('noai', !ai.enabled);
+  $('#budget').innerHTML = `${ai.enabled ? 'On' : 'Off'} · ${esc(ai.model)} (effort ${esc(ai.effort)}) · $${ai.spent_usd} of $${ai.budget_usd} this month · ${ai.calls} calls`
+    + (ai.last_error ? `<div class="err">${esc(ai.last_error)}</div>` : '')
+    + (ai.latest && ai.latest.source === 'auto' ? `<div>Latest automatic insight: ${esc(ai.latest.insight.headline)}</div>` : '');
+}
+
+async function ask(focus, key, target) {
+  const box = target || $('#insightBox');
+  box.innerHTML = `<div class="insight sub">Asking Claude about ${esc(focus)}…</div>`;
+  try {
+    const r = await fetch('/api/insight', {method:'POST', headers:{'Content-Type':'application/json','X-Sentio':'1'}, body: JSON.stringify({focus, key, mode, source: key ? 'group' : 'manual'})});
+    const j = await r.json(); if (j.error) throw new Error(j.error);
+    const i = j.insight;
+    box.innerHTML = `<div class="insight"><b>${esc(i.headline)}</b> <span class="count">${esc(i.severity)}</span>
+      ${i.points.length ? `<ul>${i.points.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}
+      ${i.actions.length ? `<div style="margin-top:6px">${i.actions.map(a => `→ ${esc(a)}`).join('<br>')}</div>` : ''}
+      <div class="sub" style="margin-top:6px">${esc(j.model)} · $${j.cost_usd} · ${j.seconds}s <button onclick="this.closest('.insight').remove()">dismiss</button></div></div>`;
+  } catch (e) { box.innerHTML = `<div class="insight err">${esc(e.message)} <button onclick="this.closest('.insight').remove()">dismiss</button></div>`; }
+}
+
+async function openGroup(key, label) {
+  const dr = $('#drawer'); dr.classList.add('open');
+  dr.innerHTML = `<h3>${esc(label)} <button onclick="drawer.classList.remove('open')">close</button></h3><div class="sub">loading…</div>`;
+  const j = await (await fetch(`/api/group?mode=${mode}&key=${encodeURIComponent(key)}`)).json();
+  if (j.error) { dr.innerHTML += `<div class="err">${esc(j.error)}</div>`; return; }
+  const g = j.group;
+  dr.innerHTML = `<h3 style="display:flex;justify-content:space-between">${esc(g.label)} <span><button id="gAsk">Ask Claude</button> <button onclick="drawer.classList.remove('open')">close</button></span></h3>
+    <div class="sub">${g.count} process${g.count>1?'es':''} · ${g.cpu.toFixed(1)}% CPU · ${fmtB(g.private)} private · ${fmtB(g.io)}/s I/O · ${g.handles} handles · ${g.conns} TCP${g.listen.length ? ' · ports ' + g.listen.join(', ') : ''}</div>
+    <div id="gInsight"></div>
+    <div class="row" style="margin:8px 0"><div><div class="sub">CPU, last 10 min</div><canvas class="spark" id="gs1"></canvas></div><div><div class="sub">Memory MB</div><canvas class="spark" id="gs2"></canvas></div><div><div class="sub">I/O KB/s</div><canvas class="spark" id="gs3"></canvas></div></div>
+    <table><tr><th>Process</th><th>PID</th><th class="n">CPU</th><th class="n">Private</th><th class="n">I/O/s</th><th class="n">Handles</th><th>Project · ports · age</th></tr>
+    ${j.members.map(p => `<tr><td>${esc(p.label)}${p.cmdline ? `<div class="mono">${esc(p.cmdline)}</div>` : ''}${p.cwd ? `<div class="mono">cwd ${esc(p.cwd)}</div>` : ''}</td>
+      <td>${p.pid}</td><td class="n">${p.cpu.toFixed(1)}%</td><td class="n">${fmtB(p.private)}</td><td class="n">${fmtB(p.io_read + p.io_write)}</td><td class="n">${p.handles}</td>
+      <td>${esc(p.project || '')} ${p.listen.length ? '· :' + p.listen.join(', :') : ''} · ${Math.round((Date.now()/1000 - p.started)/60)} min${p.idle_secs > 600 ? ` · idle ${Math.round(p.idle_secs/60)} min` : ''}</td></tr>`).join('')}</table>`;
+  spark($('#gs1'), j.series.cpu); spark($('#gs2'), j.series.memory); spark($('#gs3'), j.series.io);
+  $('#gAsk').onclick = () => ask('overall', key, $('#gInsight'));
+}
+
+async function loadPorts() {
+  const ps = await (await fetch('/api/ports')).json();
+  $('#ports').innerHTML = ps.length ? `<table><tr><th>Port</th><th>Process</th><th>Project</th><th class="n">Idle</th></tr>${ps.map(p => `<tr><td>${p.port}</td><td>${esc(p.label)} <span class="sub">${p.pid}</span></td><td>${esc(p.project || p.app)}</td><td class="n">${p.idle_min} min</td></tr>`).join('')}</table>` : 'No listening ports.';
+}
+
+// An alert that flaps around its threshold would otherwise fill the list, so repeats
+// (same alert, different figures) share a line.
+function incidentRows(list) {
+  const kinds = new Map();
+  for (const i of list) {
+    const key = i.level + i.title.replace(/[\d.]+/g, '#');
+    (kinds.get(key) || kinds.set(key, []).get(key)).push(i);
+  }
+  return [...kinds.values()].map(g => {
+    const first = g[0], last = g[g.length - 1], mins = g.reduce((t, i) => t + (i.minutes || 0), 0);
+    const when = g.length > 1 ? `${first.at.slice(11, 16)}–${last.at.slice(11, 16)}` : first.at.slice(11, 16);
+    const name = g.length > 1 ? first.title.split(/:| ~/)[0] : first.title;
+    const span = g.length > 1 ? ` (${g.length} times, ${mins.toFixed(1)} min in all${last.ongoing ? ', ongoing' : ''})`
+      : first.minutes != null ? ` (${first.minutes} min)` : first.ongoing ? ' (ongoing)' : '';
+    return `<div>${esc(when)} <b>${esc(first.level)}</b> ${esc(name)}${span}</div>`;
+  }).join('');
+}
+
+async function loadDigest(generate) {
+  const el = $('#digest');
+  el.querySelector('.err')?.remove();
+  const before = el.innerHTML;
+  if (generate) el.insertAdjacentHTML('afterbegin', '<div class="sub">Claude is writing the digest…</div>'); else el.innerHTML = 'loading…';
+  try {
+    const r = generate
+      ? await fetch('/api/digest', {method:'POST', headers:{'Content-Type':'application/json','X-Sentio':'1'}, body: JSON.stringify({period: digestPeriod})})
+      : await fetch(`/api/digest?period=${digestPeriod}`);
+    const j = await r.json(); if (j.error) throw new Error(j.error);
+    const d = j.data, s = d.system, n = j.narrative && (j.narrative.narrative || j.narrative);
+    el.innerHTML = (n && n.headline ? `<div class="insight"><b>${esc(n.headline)}</b><div>${esc(n.summary)}</div>
+        ${n.hogs.length ? `<ul>${n.hogs.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+        ${n.incidents.length ? `<div class="sub" style="margin-top:4px">Incidents</div><ul>${n.incidents.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+        ${n.suggestions.length ? `<div style="margin-top:4px">${n.suggestions.map(x => '→ ' + esc(x)).join('<br>')}</div>` : ''}</div>` : '')
+      + `<div style="margin-top:6px">${s.minutes} min recorded${d.from ? ` (${esc(d.from)} → ${esc(d.to)})` : ''} · CPU avg ${pct(s.cpu_avg)} peak ${pct(s.cpu_peak)} · commit avg ${pct(s.commit_avg)} peak ${pct(s.commit_peak)} · disk latency peak ${s.lat_peak.toFixed(0)} ms</div>
+      <div>${s.cpu_busy_min} min CPU-busy · ${s.mem_pressure_min} min memory pressure · ${s.disk_slow_min} min slow disk</div>
+      <table style="margin-top:6px"><tr><th>App</th><th class="n">CPU core-min</th><th class="n">Peak memory</th><th class="n">I/O</th><th class="n">Peak procs</th></tr>
+      ${d.apps.slice(0, 8).map(a => `<tr><td>${esc(a.label)}</td><td class="n">${a.core_min.toFixed(1)}</td><td class="n">${fmtB(a.mem_peak)}</td><td class="n">${fmtB(a.io_total)}</td><td class="n">${a.procs_peak}</td></tr>`).join('')}</table>
+      ${d.projects.length ? `<table style="margin-top:6px"><tr><th>Project</th><th class="n">CPU core-min</th><th class="n">Peak memory</th><th class="n">I/O</th></tr>${d.projects.slice(0, 6).map(a => `<tr><td>${esc(a.label)}</td><td class="n">${a.core_min.toFixed(1)}</td><td class="n">${fmtB(a.mem_peak)}</td><td class="n">${fmtB(a.io_total)}</td></tr>`).join('')}</table>` : ''}
+      ${d.incidents.length ? `<div class="sub" style="margin-top:6px">Incidents</div>${incidentRows(d.incidents)}` : ''}`;
+  } catch (e) {
+    // A failed write must not throw away the figures already on screen.
+    el.innerHTML = `<div class="err">${esc(e.message)}</div>` + (generate ? before : '');
+  }
+}
+
+$('#mode').onchange = e => { mode = sessionStorage.mode = e.target.value; $('#tops').innerHTML = ''; connect(); };
+$('#topn').onchange = e => { topn = sessionStorage.topn = e.target.value; connect(); };
+$('#askAll').onclick = () => { scrollTo({top: 0, behavior: 'smooth'}); ask('overall'); };
+$('#refreshPorts').onclick = loadPorts;
+$('#genDigest').onclick = () => loadDigest(true);
+document.querySelectorAll('[data-p]').forEach(b => b.onclick = () => {
+  digestPeriod = b.dataset.p; document.querySelectorAll('[data-p]').forEach(x => x.classList.toggle('on', x === b)); loadDigest(false); });
+document.addEventListener('click', e => {
+  const a = e.target.closest('[data-ask]'); if (a) return ask(a.dataset.ask, null, a.closest('.card').querySelector('.aislot'));
+  if (e.target.classList.contains('mono')) return e.target.classList.toggle('full');
+  const it = e.target.closest('.item'); if (it) openGroup(it.dataset.key, it.dataset.label);
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#drawer').classList.remove('open'); });
+const drawer = $('#drawer');
+// Opened from the popup with ?group=<key>&mode=<mode>: jump straight to that group.
+const qp = new URLSearchParams(location.search);
+// Grouping and count start from Settings; a choice made here lasts for this tab.
+async function start() {
+  let c = {};
+  try { c = (await (await fetch('/api/config')).json()).config; } catch {}
+  mode = qp.get('mode') || sessionStorage.mode || c.ui?.default_mode || 'app';
+  topn = sessionStorage.topn || String(c.top_n || 5);
+  if (![...$('#topn').options].some(o => o.value === topn)) $('#topn').add(new Option(topn, topn));
+  $('#mode').value = mode; $('#topn').value = topn;
+  connect(); loadPorts(); loadDigest(false);
+  if (qp.get('group')) setTimeout(() => openGroup(qp.get('group'), qp.get('group').slice(2)), 600);
+}
+start();
+setInterval(loadPorts, 30000);
+</script>
+</body>
+</html>
