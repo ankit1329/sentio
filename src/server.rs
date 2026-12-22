@@ -16,7 +16,6 @@ use crate::report;
 use crate::win;
 
 const INDEX: &str = include_str!("ui/index.html");
-const POPUP: &str = include_str!("ui/popup.html");
 const SETTINGS: &str = include_str!("ui/settings.html");
 const THEMES: &str = include_str!("ui/themes.css");
 const FAVICON: &str = include_str!("../assets/favicon.svg");
@@ -143,7 +142,6 @@ fn handle(shared: Arc<Shared>, mut stream: TcpStream) {
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/") | ("GET", "/index.html") => respond(&mut stream, "200 OK", "text/html; charset=utf-8", INDEX.as_bytes()),
         ("GET", "/favicon.svg") => respond(&mut stream, "200 OK", "image/svg+xml", FAVICON.as_bytes()),
-        ("GET", "/popup") => respond(&mut stream, "200 OK", "text/html; charset=utf-8", POPUP.as_bytes()),
         ("GET", "/settings") => respond(&mut stream, "200 OK", "text/html; charset=utf-8", SETTINGS.as_bytes()),
         ("GET", "/themes.css") => respond(&mut stream, "200 OK", "text/css; charset=utf-8", THEMES.as_bytes()),
         ("GET", "/api/config") => send_json(

@@ -162,8 +162,7 @@ impl Shared {
     }
 }
 
-/// What Sentio itself costs: every Sentio process plus the WebView2 processes under
-/// them, so the figure includes the popup while it is open.
+/// What Sentio itself costs: every Sentio process and the console hosts under them.
 fn own_usage(procs: &[Proc], my_pid: u32, sample_ms: u64) -> SelfStats {
     let mut total = SelfStats { sample_ms, ..SelfStats::default() };
     let Some(me) = procs.iter().find(|p| p.pid == my_pid) else { return total };
@@ -174,8 +173,8 @@ fn own_usage(procs: &[Proc], my_pid: u32, sample_ms: u64) -> SelfStats {
             if cur.name.eq_ignore_ascii_case(&me.name) {
                 return true;
             }
-            // Only follow helpers, so a browser opened for the dashboard is not counted.
-            if !cur.name.eq_ignore_ascii_case("msedgewebview2.exe") && !cur.name.eq_ignore_ascii_case("conhost.exe") {
+            // Only follow console hosts, so a browser opened for the dashboard is not counted.
+            if !cur.name.eq_ignore_ascii_case("conhost.exe") {
                 return false;
             }
             match by_pid.get(&cur.ppid) {
@@ -203,6 +202,7 @@ pub fn run(shared: Arc<Shared>) {
     let mut last = Instant::now();
     let mut last_digest_check = String::new();
     let mut auto_check_tried = false;
+    let mut efficient = false;
     // The start-up clean-up covers today; repeat it whenever the date changes.
     let mut cleaned_on = chrono::Local::now().format("%Y-%m-%d").to_string();
 
@@ -221,6 +221,10 @@ pub fn run(shared: Arc<Shared>) {
             break;
         }
         let active = shared.is_active();
+        if efficient == active {
+            efficient = !active;
+            crate::win::set_efficiency(efficient);
+        }
         let t0 = Instant::now();
         let dt = t0.duration_since(last).as_secs_f64();
         last = t0;

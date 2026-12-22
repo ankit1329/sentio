@@ -7,15 +7,18 @@ lets Claude explain it in a sentence instead of a wall of charts.
 
 **Desktop:** a tray icon whose core shows the machine's state (mint calm, amber busy,
 tangerine strained, rose critical; flashes briefly when something turns critical) and a
-liquid-glass popup: real Windows acrylic behind a transparent WebView2 page, opened from the
+liquid-glass popup: a native window over real Windows acrylic, opened from the
 icon, the Start Menu, `sentio popup` or **Ctrl+Alt+S**. Click a CPU, Memory, Disk or GPU tile to list
 what is using it; rest the pointer on a tile to get Claude's explanation. Seven themes (Sentio Night/Day, Tokyo Night, Catppuccin
 Mocha, Dracula, Nord, GitHub Dark) apply to the popup, dashboard and settings alike.
 
-The popup runs as its own process (`sentio ui`) and exits a minute after it is closed, so the
-always-on service never loads WebView2: it idles at ~0.1% CPU and ~12 MB private memory.
-While open, the popup costs ~250–300 MB (WebView2) and about 2% of a 14-thread CPU
-(more with Motion set to Full), all returned when it exits.
+The popup is drawn by Sentio itself (no web view) and exists only while it is open. Measured
+on a 14-thread laptop with about 480 processes:
+
+| State | CPU (share of one core) | Private memory |
+|---|---|---|
+| Tray only | about 1% | 6–10 MB |
+| Popup open | about 6% | 17–18 MB |
 
 ## Use
 
@@ -71,7 +74,7 @@ Example of the file:
 
 ```json
 {
-  "port": 7878, "top_n": 5, "sample_ms_active": 1000, "sample_ms_idle": 3000,
+  "port": 7878, "top_n": 5, "sample_ms_active": 1000, "sample_ms_idle": 5000,
   "ai": { "enabled": true, "model": "claude-haiku-5-5", "effort": "low",
           "monthly_budget_usd": 5.0, "auto_anomaly": true,
           "digest_hourly": false, "digest_daily_at": "18:00" }
@@ -80,15 +83,17 @@ Example of the file:
 
 ## Footprint
 
-One `NtQuerySystemInformation` call per tick for every process, a handful of PDH counters, and the
-TCP table. Command lines and working directories are read once per dev-tool process and refreshed
-every 30 s. Sampling slows to every 3 s when nobody is looking. The service is localhost-only,
-rejects foreign Host headers, and POSTs need an `X-Sentio` header.
+One `NtQuerySystemInformation` call per tick for every process (the CPU queue length is counted
+from the same reply), the physical network adapters read directly, a few PDH counters and the
+TCP table. Command lines and working directories are read once per dev-tool process and
+refreshed every 30 s. When nobody is looking, sampling slows to every 5 s, the slow-changing
+parts are refreshed less often and the service runs in Windows' efficiency mode. The service is
+localhost-only, rejects foreign Host headers, and POSTs need an `X-Sentio` header.
 
 ## Data
 
 `%USERPROFILE%\.sentio\`: `history\YYYY-MM-DD.jsonl` (one line per minute, kept 14 days),
-`events.jsonl` (findings starting and ending), `digests\`, `usage.json` (AI spend), `sentio.log`,
-and `webview\` (the popup's browser cache). Nothing needs cleaning by hand: history and digests
+`events.jsonl` (findings starting and ending), `digests\`, `usage.json` (AI spend) and
+`sentio.log`. Nothing needs cleaning by hand: history and digests
 older than **Keep history (days)** are deleted at start and once a day, and the event log is halved
 when it passes 2 MB.

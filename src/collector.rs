@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use crate::classify::{self, ProjectResolver};
 use crate::model::*;
-use crate::win::{self, Pdh, ProcessSnapshotter};
+use crate::win::{self, NetMeter, Pdh, ProcessSnapshotter, TcpSummary};
 
 struct Prev {
     create_time: i64,
@@ -51,6 +51,9 @@ pub struct Collector {
     vols_t: Option<Instant>,
     gpu_last: HashMap<u32, f64>,
     gpu_sys: Gpu,
+    net: NetMeter,
+    tcp: TcpSummary,
+    tcp_t: Option<Instant>,
     tick: u64,
 }
 
@@ -62,7 +65,6 @@ impl Collector {
             p.add("cpu_util", r"\Processor Information(_Total)\% Processor Utility");
             p.add("cpu_perf", r"\Processor Information(_Total)\% Processor Performance");
             p.add("cpu_cores", r"\Processor Information(*)\% Processor Utility");
-            p.add("queue", r"\System\Processor Queue Length");
             p.add("page_reads", r"\Memory\Page Reads/sec");
             p.add("pages_in", r"\Memory\Pages Input/sec");
             p.add("d_lat", r"\PhysicalDisk(*)\Avg. Disk sec/Transfer");
@@ -70,8 +72,6 @@ impl Collector {
             p.add("d_queue", r"\PhysicalDisk(*)\Current Disk Queue Length");
             p.add("d_read", r"\PhysicalDisk(*)\Disk Read Bytes/sec");
             p.add("d_write", r"\PhysicalDisk(*)\Disk Write Bytes/sec");
-            p.add("n_rx", r"\Network Interface(*)\Bytes Received/sec");
-            p.add("n_tx", r"\Network Interface(*)\Bytes Sent/sec");
             p.collect();
             p
         });
@@ -98,13 +98,16 @@ impl Collector {
             vols_t: None,
             gpu_last: HashMap::new(),
             gpu_sys: Gpu::default(),
+            net: NetMeter::default(),
+            tcp: TcpSummary::default(),
+            tcp_t: None,
             tick: 0,
         }
     }
 
-    /// `with_gpu`: the GPU engine counter set is the most expensive part, so the
-    /// engine samples it every tick only while someone is looking.
-    pub fn sample(&mut self, with_gpu: bool) -> (System, Vec<Proc>) {
+    /// `watched`: someone is looking. Otherwise the slow-changing parts (GPU engines,
+    /// TCP table, project folders) are refreshed less often.
+    pub fn sample(&mut self, watched: bool) -> (System, Vec<Proc>) {
         self.tick += 1;
         let now = Instant::now();
         let dt = self.prev_t.map(|t| now.duration_since(t).as_secs_f64()).unwrap_or(0.0);
@@ -113,11 +116,14 @@ impl Collector {
         let raws = self.snap.snapshot();
         tr("snapshot", now);
         let t = Instant::now();
-        let tcp = win::tcp_summary();
+        if watched || self.tcp_t.is_none_or(|t| now.duration_since(t).as_secs() >= 15) {
+            self.tcp = win::tcp_summary();
+            self.tcp_t = Some(now);
+        }
         let perf = win::perf_info();
         tr("tcp+perf", t);
         let t = Instant::now();
-        if with_gpu || self.tick % 3 == 1 {
+        if watched || self.tick % 3 == 1 {
             self.sample_gpu();
         }
         tr("gpu", t);
@@ -155,7 +161,7 @@ impl Collector {
                 },
             );
             let stem = classify::stem(&r.name);
-            let net = tcp.per_pid.get(&r.pid);
+            let net = self.tcp.per_pid.get(&r.pid);
             procs.push(Proc {
                 pid: r.pid,
                 ppid: r.ppid,
@@ -184,7 +190,7 @@ impl Collector {
         self.prev = seen;
 
         let t = Instant::now();
-        self.enrich(&mut procs, now);
+        self.enrich(&mut procs, now, if watched { 30 } else { 120 });
         tr("enrich", t);
         let t = Instant::now();
 
@@ -205,9 +211,9 @@ impl Collector {
             },
             gpu: self.gpu_sys.clone(),
             net: Net {
-                established: tcp.established,
-                time_wait: tcp.time_wait,
-                listening: tcp.listening,
+                established: self.tcp.established,
+                time_wait: self.tcp.time_wait,
+                listening: self.tcp.listening,
                 ..Default::default()
             },
             counts: Counts { processes: perf.processes, threads: perf.threads, handles: perf.handles },
@@ -217,12 +223,13 @@ impl Collector {
         let (ac, battery) = win::power();
         sys.on_ac = ac;
         sys.battery = battery;
+        sys.cpu.queue = self.snap.ready_threads as f64;
+        (sys.net.rx_bps, sys.net.tx_bps) = self.net.sample();
 
         if let Some(p) = self.pdh.as_mut() {
             p.collect();
             sys.cpu.util = p.value("cpu_util").unwrap_or(0.0).min(100.0);
             sys.cpu.perf = p.value("cpu_perf").unwrap_or(100.0);
-            sys.cpu.queue = p.value("queue").unwrap_or(0.0);
             sys.cpu.max_core = p
                 .array("cpu_cores")
                 .into_iter()
@@ -251,8 +258,6 @@ impl Collector {
                     write_bps: find(&wr, name),
                 });
             }
-            sys.net.rx_bps = p.array("n_rx").iter().map(|x| x.1).sum();
-            sys.net.tx_bps = p.array("n_tx").iter().map(|x| x.1).sum();
         }
 
         if self.vols_t.map(|t| now.duration_since(t).as_secs() >= 30).unwrap_or(true) {
@@ -302,8 +307,8 @@ impl Collector {
     }
 
     /// Context ("vite"), project (repo) and app attribution. Details are fetched
-    /// once per process and refreshed every 30 s for dev tools (shells `cd`).
-    fn enrich(&mut self, procs: &mut [Proc], now: Instant) {
+    /// once per process and refreshed now and then for dev tools (shells `cd`).
+    fn enrich(&mut self, procs: &mut [Proc], now: Instant, refresh_secs: u64) {
         let live: std::collections::HashSet<(u32, i64)> = procs.iter().map(|p| (p.pid, p.create_time)).collect();
         self.details.retain(|k, _| live.contains(k));
 
@@ -317,7 +322,7 @@ impl Collector {
                 .details
                 .get(&key)
                 .and_then(|d| d.fetched)
-                .map(|t| now.duration_since(t).as_secs() >= 30)
+                .map(|t| now.duration_since(t).as_secs() >= refresh_secs)
                 .unwrap_or(true);
             if stale {
                 let d = win::proc_detail(p.pid, true);

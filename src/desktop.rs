@@ -1,11 +1,5 @@
-//! The desktop shell, in two processes so the always-on part stays featherweight:
-//!
-//! * **tray** (inside the service): the notification-area icon whose core shows the
-//!   machine's state, its menu, and the global shortcut. No WebView is ever loaded here.
-//! * **popup** (`sentio ui`, started on demand): a liquid-glass window — real Windows
-//!   acrylic behind a transparent WebView2 page. It hides on blur or Esc and exits a
-//!   minute after it was last hidden, returning every byte. Within that minute a toggle
-//!   reaches it through a named event, so reopening is instant.
+//! The tray: the notification-area icon whose core shows the machine's state, its
+//! menu, and the global shortcut. The popup it opens is in `popup.rs`.
 
 use std::str::FromStr;
 use std::sync::atomic::Ordering;
@@ -14,36 +8,20 @@ use std::time::{Duration, Instant};
 
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use tao::dpi::LogicalSize;
-use tao::event::{Event, StartCause, WindowEvent};
+use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tao::platform::windows::{WindowBuilderExtWindows, WindowExtWindows};
-use tao::window::{Window, WindowBuilder};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-use windows_sys::Win32::System::Threading::{CreateEventW, OpenEventW, SetEvent, WaitForSingleObject, INFINITE};
 
 use crate::engine::Shared;
-
-const POPUP_W: f64 = 400.0;
-const KEEP_WARM: Duration = Duration::from_secs(60);
-const EVENT_MODIFY_STATE: u32 = 0x0002;
+use crate::popup;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn toggle_event_name(port: u16) -> Vec<u16> {
-    wide(&format!("Local\\SentioPopupToggle-{port}"))
-}
-
-fn anchor_file() -> std::path::PathBuf {
-    crate::store::data_dir().join("popup-anchor")
-}
-
-/// Lets whichever process shows the popup next take the foreground (Windows only lets
-/// the process that received the last input do that).
+/// Lets the service take the foreground for the popup (Windows only lets the process
+/// that received the last input do that).
 pub fn allow_foreground() {
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX) };
 }
@@ -148,48 +126,6 @@ fn parse_hotkey(s: &str) -> Option<HotKey> {
     HotKey::from_str(&parts.join("+")).ok()
 }
 
-struct PopupLauncher {
-    port: u16,
-    child: Option<std::process::Child>,
-}
-
-impl PopupLauncher {
-    /// Shows or hides the popup: signals the running popup process, or starts one.
-    fn toggle(&mut self, anchor: Option<(f64, f64)>) {
-        let _ = std::fs::write(anchor_file(), anchor.map(|(x, y)| format!("{x},{y}")).unwrap_or_default());
-        allow_foreground();
-        let name = toggle_event_name(self.port);
-        let h = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
-        if !h.is_null() {
-            unsafe {
-                SetEvent(h);
-                CloseHandle(h);
-            }
-            return;
-        }
-        if let Some(c) = self.child.as_mut() {
-            let _ = c.try_wait();
-        }
-        use std::os::windows::process::CommandExt;
-        if let Ok(exe) = std::env::current_exe() {
-            self.child = std::process::Command::new(exe)
-                .args(["ui", "--port", &self.port.to_string()])
-                .creation_flags(0x0800_0000) // no console window
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .ok();
-        }
-    }
-
-    fn close(&mut self) {
-        if let Some(mut c) = self.child.take() {
-            let _ = c.kill();
-        }
-    }
-}
-
 pub fn run_tray(shared: Arc<Shared>) -> ! {
     let event_loop = EventLoopBuilder::<TrayEvent>::with_user_event().build();
     {
@@ -220,7 +156,8 @@ pub fn run_tray(shared: Arc<Shared>) -> ! {
     let mut menu_slot = Some(menu);
 
     let port = shared.port;
-    let mut launcher = PopupLauncher { port, child: None };
+    // Whether the popup was up when the mouse went down on the icon.
+    let mut was_open = false;
     let mut tray: Option<TrayIcon> = None;
     let mut hotkeys: Option<GlobalHotKeyManager> = None;
     let mut hotkey_text = String::new();
@@ -253,20 +190,30 @@ pub fn run_tray(shared: Arc<Shared>) -> ! {
                     hotkeys = Some(mgr);
                 }
             }
-            Event::UserEvent(TrayEvent::Tray(TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, rect, .. })) => {
-                let cx = rect.position.x + rect.size.width as f64 / 2.0;
-                launcher.toggle(Some((cx, rect.position.y)));
+            Event::UserEvent(TrayEvent::Tray(TrayIconEvent::Click { button: MouseButton::Left, button_state, rect, .. })) => {
+                if button_state == MouseButtonState::Down {
+                    was_open = popup::is_open();
+                } else if std::mem::take(&mut was_open) {
+                    popup::close();
+                } else {
+                    let cx = rect.position.x + rect.size.width as f64 / 2.0;
+                    popup::show(&shared, Some((cx, rect.position.y)));
+                }
             }
-            Event::UserEvent(TrayEvent::Toggle) => launcher.toggle(None),
+            Event::UserEvent(TrayEvent::Toggle) => {
+                if !popup::close() {
+                    popup::show(&shared, None);
+                }
+            }
             Event::UserEvent(TrayEvent::Menu(e)) => {
                 if e.id == id_open {
-                    launcher.toggle(None);
+                    popup::show(&shared, None);
                 } else if e.id == id_dash {
                     crate::open_browser(&format!("http://127.0.0.1:{port}/"));
                 } else if e.id == id_settings {
                     crate::open_browser(&format!("http://127.0.0.1:{port}/settings"));
                 } else if e.id == id_quit {
-                    launcher.close();
+                    popup::close();
                     shared.quit.store(true, Ordering::Relaxed);
                     shared.touch();
                     tray = None;
@@ -321,241 +268,9 @@ pub fn run_tray(shared: Arc<Shared>) -> ! {
             }
         }
         if shared.quit.load(Ordering::Relaxed) {
-            launcher.close();
+            popup::close();
             *control_flow = ControlFlow::Exit;
         }
-    })
-}
-
-// ================================================================== popup (own process)
-
-enum UiEvent {
-    Toggle,
-    Ipc(String),
-}
-
-struct Popup {
-    window: Window,
-    visible: bool,
-    focused_once: bool,
-    shown_at: Instant,
-    hidden_at: Option<Instant>,
-    height: f64,
-    anchor: Option<(f64, f64)>,
-}
-
-fn read_anchor() -> Option<(f64, f64)> {
-    let s = std::fs::read_to_string(anchor_file()).ok()?;
-    let (x, y) = s.trim().split_once(',')?;
-    Some((x.parse().ok()?, y.parse().ok()?))
-}
-
-/// The desktop area not covered by the taskbar, in physical pixels.
-fn work_area() -> (f64, f64, f64, f64) {
-    use windows_sys::Win32::Foundation::RECT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
-    let mut r = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
-    unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut r as *mut RECT as *mut _, 0) };
-    (r.left as f64, r.top as f64, r.right as f64, r.bottom as f64)
-}
-
-fn round_corners(window: &Window) {
-    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
-    let pref = DWMWCP_ROUND;
-    unsafe {
-        DwmSetWindowAttribute(window.hwnd() as _, DWMWA_WINDOW_CORNER_PREFERENCE as u32, &pref as *const _ as *const _, 4);
-    }
-}
-
-/// The popup appears and goes at once; the system's own fade reads as a blink.
-fn no_transitions(window: &Window) {
-    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
-    let on: i32 = 1;
-    unsafe {
-        DwmSetWindowAttribute(window.hwnd() as _, DWMWA_TRANSITIONS_FORCEDISABLED as u32, &on as *const _ as *const _, 4);
-    }
-}
-
-/// The acrylic backdrop takes its light or dark look from the window, not from the page.
-fn set_dark(window: &Window, dark: bool) {
-    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
-    let on: i32 = dark.into();
-    unsafe {
-        DwmSetWindowAttribute(window.hwnd() as _, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, &on as *const _ as *const _, 4);
-    }
-}
-
-/// Above the tray icon when opened from it, else bottom-right; always inside the work area.
-fn place(p: &mut Popup) {
-    let scale = p.window.scale_factor();
-    let (l, t, r, b) = work_area();
-    let w = POPUP_W * scale;
-    let h = (p.height * scale).min((b - t - 24.0).max(240.0));
-    let margin = 12.0 * scale;
-    let (x, y) = match p.anchor {
-        Some((cx, ty)) => ((cx - w / 2.0).clamp(l + margin, r - w - margin), if ty < t + 1.0 { t + margin } else { b - h - margin }),
-        None => (r - w - margin, b - h - margin),
-    };
-    // Size and position in one call: sizing and then moving shows the window halfway,
-    // which reads as a shake.
-    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
-    let (outer, inner) = (p.window.outer_size(), p.window.inner_size());
-    let frame_w = outer.width.saturating_sub(inner.width) as f64;
-    let frame_h = outer.height.saturating_sub(inner.height) as f64;
-    unsafe {
-        SetWindowPos(p.window.hwnd() as _, std::ptr::null_mut(), x.round() as i32, y.round() as i32, (w + frame_w).round() as i32, (h + frame_h).round() as i32, SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-}
-
-pub fn run_popup(port: u16) -> ! {
-    // One popup process per service: if one is already running, just toggle it.
-    let name = toggle_event_name(port);
-    let existing = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
-    if !existing.is_null() {
-        unsafe {
-            SetEvent(existing);
-            CloseHandle(existing);
-        }
-        std::process::exit(0);
-    }
-    let event: HANDLE = unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) };
-
-    let event_loop = EventLoopBuilder::<UiEvent>::with_user_event().build();
-    {
-        let p = event_loop.create_proxy();
-        let ev = event as usize;
-        std::thread::spawn(move || loop {
-            if unsafe { WaitForSingleObject(ev as HANDLE, INFINITE) } != 0 {
-                break;
-            }
-            if p.send_event(UiEvent::Toggle).is_err() {
-                break;
-            }
-        });
-    }
-    let ipc = event_loop.create_proxy();
-
-    let window = WindowBuilder::new()
-        .with_title("Sentio")
-        .with_decorations(false)
-        .with_transparent(true)
-        // Without this the window keeps unpainted white behind part of the page. To DWM,
-        // black painted this way is see-through, so the acrylic shows evenly.
-        .with_background_color((0, 0, 0, 255))
-        .with_resizable(false)
-        .with_always_on_top(true)
-        .with_skip_taskbar(true)
-        .with_visible(false)
-        .with_inner_size(LogicalSize::new(POPUP_W, 560.0))
-        .build(&event_loop)
-        .expect("popup window");
-    round_corners(&window);
-    no_transitions(&window);
-    set_dark(&window, true);
-    let _ = window_vibrancy::apply_acrylic(&window, Some((14, 12, 28, 110)));
-    // WebView2 keeps its profile under %USERPROFILE%\.sentio, not next to the exe,
-    // so a portable folder stays two files.
-    let mut ctx = wry::WebContext::new(Some(crate::store::data_dir().join("webview")));
-    let webview = wry::WebViewBuilder::new_with_web_context(&mut ctx)
-        .with_url(format!("http://127.0.0.1:{port}/popup"))
-        .with_transparent(true)
-        .with_background_color((0, 0, 0, 0))
-        .with_ipc_handler(move |req| {
-            let _ = ipc.send_event(UiEvent::Ipc(req.body().to_string()));
-        })
-        .build(&window)
-        .expect("webview");
-
-    let mut p = Popup { window, visible: false, focused_once: false, shown_at: Instant::now(), hidden_at: None, height: 560.0, anchor: read_anchor() };
-
-    let show = |p: &mut Popup, wv: &wry::WebView| {
-        p.anchor = read_anchor();
-        place(p);
-        p.window.set_visible(true);
-        p.window.set_focus();
-        p.visible = true;
-        p.focused_once = false;
-        p.shown_at = Instant::now();
-        p.hidden_at = None;
-        let _ = wv.evaluate_script("window.sentioOpened && window.sentioOpened()");
-    };
-    let hide = |p: &mut Popup, wv: &wry::WebView| {
-        if p.visible {
-            let _ = wv.evaluate_script("window.sentioClosed && window.sentioClosed()");
-            p.window.set_visible(false);
-            p.visible = false;
-            p.hidden_at = Some(Instant::now());
-        }
-    };
-    // Shown once the page has drawn, so it never appears as an empty pane. Should the
-    // page not answer, show it anyway.
-    let mut pending = Some(Instant::now() + Duration::from_secs(4));
-
-    event_loop.run(move |event, _target, control_flow| {
-        match event {
-            // Asked again while still loading: it is about to show.
-            Event::UserEvent(UiEvent::Toggle) if pending.is_some() => {}
-            Event::UserEvent(UiEvent::Toggle) => {
-                // Clicking the tray icon while the popup is open first blurs it; that
-                // click means "close", so don't reopen right after.
-                let just_hidden = p.hidden_at.map(|t| t.elapsed() < Duration::from_millis(350)).unwrap_or(false);
-                if p.visible {
-                    hide(&mut p, &webview);
-                } else if !just_hidden {
-                    show(&mut p, &webview);
-                }
-            }
-            Event::UserEvent(UiEvent::Ipc(msg)) => {
-                let (cmd, arg) = msg.split_once(':').unwrap_or((msg.as_str(), ""));
-                match cmd {
-                    "close" => hide(&mut p, &webview),
-                    // The acrylic behind the page follows light and dark themes.
-                    "theme" => {
-                        let tint = if arg == "day" { (236, 236, 245, 150) } else { (14, 12, 28, 110) };
-                        set_dark(&p.window, arg != "day");
-                        let _ = window_vibrancy::apply_acrylic(&p.window, Some(tint));
-                    }
-                    "dashboard" => {
-                        hide(&mut p, &webview);
-                        crate::open_browser(&format!("http://127.0.0.1:{port}/{}", arg.trim_start_matches('/')));
-                    }
-                    "settings" => {
-                        hide(&mut p, &webview);
-                        crate::open_browser(&format!("http://127.0.0.1:{port}/settings"));
-                    }
-                    "height" => {
-                        if let Ok(h) = arg.parse::<f64>() {
-                            p.height = h.clamp(240.0, 900.0);
-                            place(&mut p);
-                        }
-                    }
-                    "ready" if pending.take().is_some() => show(&mut p, &webview),
-                    _ => {}
-                }
-            }
-            Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => hide(&mut p, &webview),
-            _ => {}
-        }
-        if pending.is_some_and(|t| Instant::now() >= t) {
-            pending = None;
-            show(&mut p, &webview);
-        }
-        // Close on leaving the popup. The window's focus events cannot tell: they also fire
-        // when keyboard focus moves into the web view. Only a popup that was in front
-        // closes; one that Windows kept in the background would otherwise vanish at once.
-        if p.visible {
-            let front = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-            if front == p.window.hwnd() as _ {
-                p.focused_once = true;
-            } else if p.focused_once && !front.is_null() {
-                hide(&mut p, &webview);
-            }
-        }
-        if !p.visible && pending.is_none() && p.hidden_at.map(|t| t.elapsed() > KEEP_WARM).unwrap_or(false) {
-            std::process::exit(0); // frees the WebView2 runtime and this process
-        }
-        let tick = if p.visible || pending.is_some() { 100 } else { 2000 };
-        *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(tick));
     })
 }
 

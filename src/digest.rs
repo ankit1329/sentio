@@ -225,6 +225,9 @@ pub fn build(period: &str, date: Option<&str>, cores: usize) -> DigestData {
 /// Deletes history and digests older than `keep_days` and trims the event log. Runs at start
 /// and once a day, so a service that stays up for weeks does not keep everything.
 pub fn housekeeping(keep_days: i64) {
+    // Left behind by the web-view popup of earlier builds.
+    let _ = std::fs::remove_dir_all(data_dir().join("webview"));
+    let _ = std::fs::remove_file(data_dir().join("popup-anchor"));
     prune(&data_dir(), keep_days);
 }
 

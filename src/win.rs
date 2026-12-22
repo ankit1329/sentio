@@ -8,6 +8,7 @@ use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
+    FreeMibTable, GetIfEntry2, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2,
     GetExtendedTcpTable, MIB_TCP_STATE_ESTAB, MIB_TCP_STATE_LISTEN, MIB_TCP_STATE_TIME_WAIT,
     MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
 };
@@ -106,11 +107,19 @@ pub struct ProcRaw {
 /// This is how Task Manager-class tools stay cheap: no per-process OpenProcess.
 pub struct ProcessSnapshotter {
     buf: Vec<u64>,
+    /// Threads waiting for a processor at the last snapshot: the "Processor Queue Length"
+    /// counter, read from the thread records the kernel returns anyway.
+    pub ready_threads: u32,
 }
+
+/// Each process record is followed by one of these per thread (SYSTEM_THREAD_INFORMATION).
+const THREAD_RECORD: usize = 80;
+const THREAD_STATE_AT: usize = 68;
+const THREAD_READY: u32 = 1;
 
 impl ProcessSnapshotter {
     pub fn new() -> Self {
-        Self { buf: vec![0u64; 512 * 1024 / 8] }
+        Self { buf: vec![0u64; 512 * 1024 / 8], ready_threads: 0 }
     }
 
     pub fn snapshot(&mut self) -> Vec<ProcRaw> {
@@ -139,10 +148,16 @@ impl ProcessSnapshotter {
         let mut out = Vec::with_capacity(512);
         let base = self.buf.as_ptr() as *const u8;
         let mut offset = 0usize;
+        let mut ready = 0u32;
         loop {
             let p = unsafe { &*(base.add(offset) as *const SystemProcessInformation) };
             let pid = p.unique_process_id as u32;
             if pid != 0 {
+                let threads = offset + size_of::<SystemProcessInformation>();
+                for i in 0..p.number_of_threads as usize {
+                    let state = unsafe { *(base.add(threads + i * THREAD_RECORD + THREAD_STATE_AT) as *const u32) };
+                    ready += u32::from(state == THREAD_READY);
+                }
                 let name = if p.image_name.buffer.is_null() || p.image_name.length == 0 {
                     if pid == 4 { "System".to_string() } else { format!("pid {pid}") }
                 } else {
@@ -171,7 +186,88 @@ impl ProcessSnapshotter {
             }
             offset += p.next_entry_offset as usize;
         }
+        self.ready_threads = ready;
         out
+    }
+}
+
+// ---------------------------------------------------------------- network
+
+/// Bytes through the physical adapters, asked of each one directly. The performance
+/// counters for the same thing cost many times more CPU than the rest of a sample.
+#[derive(Default)]
+pub struct NetMeter {
+    /// (adapter LUID, bytes received, bytes sent) at the last reading.
+    rows: Vec<(u64, u64, u64)>,
+    listed: Option<std::time::Instant>,
+    read: Option<std::time::Instant>,
+}
+
+impl NetMeter {
+    /// (received, sent) in bytes per second since the previous call.
+    pub fn sample(&mut self) -> (f64, f64) {
+        let now = std::time::Instant::now();
+        // Listing is the slow part, and adapters rarely come and go.
+        if self.listed.is_none_or(|t| now.duration_since(t).as_secs() >= 300) {
+            let fresh = physical_adapters();
+            self.rows = fresh
+                .into_iter()
+                .map(|f| self.rows.iter().find(|r| r.0 == f.0).copied().unwrap_or(f))
+                .collect();
+            self.listed = Some(now);
+        }
+        let dt = self.read.map(|t| now.duration_since(t).as_secs_f64()).unwrap_or(0.0);
+        self.read = Some(now);
+        let (mut rx, mut tx) = (0u64, 0u64);
+        for row in &mut self.rows {
+            let mut r: MIB_IF_ROW2 = unsafe { zeroed() };
+            r.InterfaceLuid.Value = row.0;
+            if unsafe { GetIfEntry2(&mut r) } != 0 {
+                continue;
+            }
+            rx += r.InOctets.saturating_sub(row.1);
+            tx += r.OutOctets.saturating_sub(row.2);
+            (row.1, row.2) = (r.InOctets, r.OutOctets);
+        }
+        if dt > 0.0 { (rx as f64 / dt, tx as f64 / dt) } else { (0.0, 0.0) }
+    }
+}
+
+/// Real network hardware, without the filter layers stacked on it (they repeat its bytes).
+fn physical_adapters() -> Vec<(u64, u64, u64)> {
+    let mut table: *mut MIB_IF_TABLE2 = null_mut();
+    if unsafe { GetIfTable2(&mut table) } != 0 || table.is_null() {
+        return Vec::new();
+    }
+    let rows = unsafe { std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize) };
+    let out = rows
+        .iter()
+        // bit 0: hardware interface, bit 1: filter interface
+        .filter(|r| r.InterfaceAndOperStatusFlags._bitfield & 0b11 == 0b01)
+        .map(|r| (unsafe { r.InterfaceLuid.Value }, r.InOctets, r.OutOctets))
+        .collect();
+    unsafe { FreeMibTable(table as *const c_void) };
+    out
+}
+
+/// Windows' efficiency mode: slower, cooler cores while nobody is waiting on the result.
+pub fn set_efficiency(on: bool) {
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
+    };
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        StateMask: if on { PROCESS_POWER_THROTTLING_EXECUTION_SPEED } else { 0 },
+    };
+    unsafe {
+        SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            &state as *const _ as *const c_void,
+            size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+        );
     }
 }
 
@@ -567,4 +663,35 @@ pub fn cred_delete(target: &str) {
     use windows_sys::Win32::Security::Credentials::{CredDeleteW, CRED_TYPE_GENERIC};
     let t = wide(target);
     unsafe { CredDeleteW(t.as_ptr(), CRED_TYPE_GENERIC, 0) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The thread records are read by offset; each must name the process it follows.
+    #[test]
+    fn thread_records_line_up() {
+        let mut s = ProcessSnapshotter::new();
+        let procs = s.snapshot();
+        let base = s.buf.as_ptr() as *const u8;
+        let mut offset = 0usize;
+        loop {
+            let p = unsafe { &*(base.add(offset) as *const SystemProcessInformation) };
+            for i in 0..p.number_of_threads as usize {
+                let at = offset + size_of::<SystemProcessInformation>() + i * THREAD_RECORD;
+                // CLIENT_ID.UniqueProcess
+                let owner = unsafe { *(base.add(at + 40) as *const usize) };
+                let state = unsafe { *(base.add(at + THREAD_STATE_AT) as *const u32) };
+                assert_eq!(owner, p.unique_process_id);
+                assert!(state <= 9, "state {state}");
+            }
+            if p.next_entry_offset == 0 {
+                break;
+            }
+            offset += p.next_entry_offset as usize;
+        }
+        assert!(!procs.is_empty());
+        assert!(s.ready_threads < procs.iter().map(|p| p.threads).sum());
+    }
 }

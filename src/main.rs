@@ -18,6 +18,7 @@ mod desktop;
 mod digest;
 mod engine;
 mod model;
+mod popup;
 mod report;
 mod server;
 mod store;
@@ -41,7 +42,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut cfg = Config::load();
     let cmd = args.first().map(String::as_str).unwrap_or("open");
-    if cmd != "serve" && cmd != "ui" {
+    if cmd != "serve" {
         follow_running_port(&mut cfg);
     }
     let flag = |name: &str| args.iter().any(|a| a == name);
@@ -49,8 +50,6 @@ fn main() {
 
     let code = match cmd {
         "serve" => serve(cfg),
-        // The popup window, started on demand by the tray (internal).
-        "ui" => desktop::run_popup(opt("--port").and_then(|p| p.parse().ok()).unwrap_or(cfg.port)),
         // The popup when the tray runs, else the dashboard in the browser.
         "open" | "popup" => {
             if !ensure_running(&cfg) {
@@ -418,7 +417,12 @@ fn uninstall(cfg: &Config, purge: bool) -> i32 {
 }
 
 pub(crate) fn open_browser(url: &str) {
-    let _ = std::process::Command::new("cmd").args(["/C", "start", "", url]).creation_flags(CREATE_NO_WINDOW).spawn();
+    // Straight to the shell: `cmd /c start` would cut an address short at its first "&".
+    let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (verb, url) = (wide("open"), wide(url));
+    unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), url.as_ptr(), std::ptr::null(), std::ptr::null(), 1);
+    }
 }
 
 fn status(cfg: &Config) -> i32 {
