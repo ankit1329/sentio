@@ -403,6 +403,10 @@ fn uninstall(cfg: &Config, purge: bool) -> i32 {
          if($p){{[Environment]::SetEnvironmentVariable('Path',((($p -split ';') | Where-Object {{ $_ -and $_ -ne $d -and $_ -ne \"$d\\bin\" }}) -join ';'),'User')}}"
     );
     powershell(&script);
+    if purge {
+        // A key pasted into Settings lives in Credential Manager, not in the data folder.
+        let _ = ai::set_key("");
+    }
     // The running exe may live in the folder: delete it after this process exits.
     let mut cmd = format!("ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", dir.display());
     if purge {

@@ -203,6 +203,8 @@ pub fn run(shared: Arc<Shared>) {
     let mut last = Instant::now();
     let mut last_digest_check = String::new();
     let mut auto_check_tried = false;
+    // The start-up clean-up covers today; repeat it whenever the date changes.
+    let mut cleaned_on = chrono::Local::now().format("%Y-%m-%d").to_string();
 
     // Prime the rate counters so the first published sample has real numbers.
     col.sample(true);
@@ -256,6 +258,11 @@ pub fn run(shared: Arc<Shared>) {
         let minute = chrono::Local::now().format("%H:%M").to_string();
         if minute != last_digest_check {
             last_digest_check = minute.clone();
+            let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+            if today != cleaned_on {
+                cleaned_on = today;
+                crate::digest::housekeeping(cfg.history_days);
+            }
             // The default model is provisional until it has been measured: run the model
             // check once, by itself, as soon as Claude credentials exist.
             if !auto_check_tried && cfg.ai.enabled && cfg.ai.chosen_by.starts_with("provisional") && crate::ai::has_credentials() && crate::aieval::last().is_null() {

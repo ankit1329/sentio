@@ -222,9 +222,14 @@ pub fn build(period: &str, date: Option<&str>, cores: usize) -> DigestData {
     d
 }
 
-/// Deletes minute files older than `keep_days` and trims the event log.
+/// Deletes history and digests older than `keep_days` and trims the event log. Runs at start
+/// and once a day, so a service that stays up for weeks does not keep everything.
 pub fn housekeeping(keep_days: i64) {
-    let dir = data_dir().join("history");
+    prune(&data_dir(), keep_days);
+}
+
+fn prune(root: &std::path::Path, keep_days: i64) {
+    let dir = root.join("history");
     let cutoff = (chrono::Local::now() - chrono::Duration::days(keep_days)).format("%Y-%m-%d").to_string();
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
@@ -234,7 +239,17 @@ pub fn housekeeping(keep_days: i64) {
             }
         }
     }
-    let ev = data_dir().join("events.jsonl");
+    // Digest names carry the period rather than a sortable date, so go by the file's age.
+    let limit = std::time::Duration::from_secs(keep_days.max(0) as u64 * 86_400);
+    if let Ok(rd) = std::fs::read_dir(root.join("digests")) {
+        for e in rd.flatten() {
+            let age = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+            if age.is_some_and(|a| a > limit) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    let ev = root.join("events.jsonl");
     if let Ok(meta) = std::fs::metadata(&ev)
         && meta.len() > 2 * 1024 * 1024
             && let Ok(s) = std::fs::read_to_string(&ev) {
@@ -242,4 +257,33 @@ pub fn housekeeping(keep_days: i64) {
                 let keep = lines[lines.len() / 2..].join("\n");
                 let _ = std::fs::write(&ev, keep + "\n");
             }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn prunes_only_what_is_old() {
+        let root = std::env::temp_dir().join(format!("sentio-prune-{}", std::process::id()));
+        for d in ["history", "digests"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let old_day = root.join("history").join("2000-01-01.jsonl");
+        let new_day = root.join("history").join(format!("{today}.jsonl"));
+        let old_digest = root.join("digests").join("day-old.json");
+        let new_digest = root.join("digests").join("day-new.json");
+        for f in [&old_day, &new_day, &old_digest, &new_digest] {
+            std::fs::write(f, "{}").unwrap();
+        }
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 86_400);
+        std::fs::File::options().write(true).open(&old_digest).unwrap().set_modified(long_ago).unwrap();
+        std::fs::write(root.join("events.jsonl"), "0123456789abcdef\n".repeat(200_000)).unwrap();
+
+        super::prune(&root, 14);
+
+        assert!(!old_day.exists() && !old_digest.exists());
+        assert!(new_day.exists() && new_digest.exists());
+        assert!(std::fs::metadata(root.join("events.jsonl")).unwrap().len() < 2 * 1024 * 1024);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

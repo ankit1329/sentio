@@ -88,4 +88,7 @@ rejects foreign Host headers, and POSTs need an `X-Sentio` header.
 ## Data
 
 `%USERPROFILE%\.sentio\`: `history\YYYY-MM-DD.jsonl` (one line per minute, kept 14 days),
-`events.jsonl` (findings starting and ending), `digests\`, `usage.json` (AI spend), `sentio.log`.
+`events.jsonl` (findings starting and ending), `digests\`, `usage.json` (AI spend), `sentio.log`,
+and `webview\` (the popup's browser cache). Nothing needs cleaning by hand: history and digests
+older than **Keep history (days)** are deleted at start and once a day, and the event log is halved
+when it passes 2 MB.
