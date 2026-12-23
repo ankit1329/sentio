@@ -16,6 +16,7 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 use crate::engine::Shared;
 use crate::popup::{self, Anchor};
 use crate::widget;
+use windows_sys::Win32::Foundation::RECT;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -33,6 +34,8 @@ enum TrayEvent {
     Tray(TrayIconEvent),
     Menu(MenuEvent),
     Toggle,
+    /// The widget, given by its window and place, wants the popup.
+    Widget(widget::Want, isize, RECT),
     /// Something the icon, the menu or the widget goes by has changed.
     Look,
 }
@@ -43,6 +46,13 @@ static TRAY_PROXY: OnceLock<Mutex<EventLoopProxy<TrayEvent>>> = OnceLock::new();
 /// when the tray is not running.
 pub fn toggle_popup() -> bool {
     TRAY_PROXY.get().map(|p| p.lock().unwrap().send_event(TrayEvent::Toggle).is_ok()).unwrap_or(false)
+}
+
+/// Opens or closes the popup next to the widget, which lives on another thread.
+pub fn popup_for_widget(want: widget::Want, hwnd: isize, rect: RECT) {
+    if let Some(p) = TRAY_PROXY.get() {
+        let _ = p.lock().unwrap().send_event(TrayEvent::Widget(want, hwnd, rect));
+    }
 }
 
 /// Has the tray look at the settings and the machine's state again.
@@ -214,6 +224,7 @@ pub fn run_tray(shared: Arc<Shared>) -> ! {
                     popup::show(&shared, Anchor::Corner, None);
                 }
             }
+            Event::UserEvent(TrayEvent::Widget(want, hwnd, rect)) => widget::open_popup(&shared, want, hwnd, rect),
             Event::UserEvent(TrayEvent::Menu(e)) => {
                 if e.id == id_open {
                     popup::show(&shared, Anchor::Corner, None);
@@ -227,7 +238,6 @@ pub fn run_tray(shared: Arc<Shared>) -> ! {
                     shared.set_cfg(c);
                 } else if e.id == id_quit {
                     popup::close();
-                    widget::close();
                     shared.stop();
                     tray = None;
                     std::thread::spawn(|| {
@@ -273,7 +283,7 @@ pub fn run_tray(shared: Arc<Shared>) -> ! {
         }
         // Nothing to do until something happens, except while the icon flashes.
         *control_flow = if flash_until.is_some() { ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(450)) } else { ControlFlow::Wait };
-        widget::tick(&shared, &cfg);
+        widget::look(&shared);
         let shown = cfg.widget.enabled;
         if m_widget.is_checked() != shown {
             m_widget.set_checked(shown);
@@ -291,7 +301,6 @@ pub fn run_tray(shared: Arc<Shared>) -> ! {
         }
         if shared.quit.load(Ordering::Relaxed) {
             popup::close();
-            widget::close();
             *control_flow = ControlFlow::Exit;
         }
     })

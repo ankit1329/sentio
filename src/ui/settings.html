@@ -292,14 +292,21 @@ const DOWN = 'Sentio is not answering. Start it again, then reload this page.';
 const get = (o, k) => k.split('.').reduce((a, p) => a?.[p], o);
 const set = (o, k, v) => { const ps = k.split('.'); const last = ps.pop(); ps.reduce((a, p) => a[p], o)[last] = v; };
 
+// The one way to read what the service knows, so nothing worked out from it can be missing.
+async function readMeta() {
+  const m = await (await fetch('/api/config')).json();
+  for (const st of m.stats) st.svg = icon(st.icon);
+  provider = m.providers.find(p => p.id === m.config.ai.provider) || m.providers[0]; m.models = provider.models;
+  meta = m;
+}
+
 async function load() {
   const css = await (await fetch('/themes.css')).text();
   for (const m of css.matchAll(/html\[data-theme=(\w+)\]\{([^}]*)\}/g)) themeVars[m[1]] = m[2].replace(/\s+/g, ' ').replace(/"/g, "'");
   const base = css.match(/:root\{([^}]*)\}/)[1].split(';').filter(d => /--(calm|sans)\b/.test(d)).join(';');
   for (const id in themeVars) themeVars[id] = `--round:1;--edge:0;${base};${themeVars[id]}`;
-  meta = await (await fetch('/api/config')).json();
+  await readMeta();
   saved = meta.config; draft = structuredClone(saved);
-  provider = meta.providers.find(p => p.id === saved.ai.provider) || meta.providers[0]; meta.models = provider.models;
   $('#provider').textContent = provider.label; $('#apiKey').placeholder = provider.key_placeholder;
   $('#candidates').textContent = provider.candidates.join(', ').replace(/, ([^,]*)$/, ' and $1');
   document.querySelectorAll('.actions').forEach(s => s.innerHTML = ACTIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join(''));
@@ -308,7 +315,6 @@ async function load() {
   const fonts = await (await fetch('/api/fonts')).json();
   if (saved.widget.font && !fonts.includes(saved.widget.font)) fonts.unshift(saved.widget.font);
   $('#wFont').innerHTML = '<option value="">The theme’s own</option>' + fonts.map(f => `<option value="${esc(f)}">${esc(f)}</option>`).join('');
-  for (const st of meta.stats) st.svg = icon(st.icon);
   $('#designs').innerHTML = meta.designs.map(([id, name]) => `<button class="dz" data-design="${id}"><span class="stage"><img alt=""></span><span>${esc(name)} <span class="h">· ${ABOUT[id] || ''}</span></span></button>`).join('');
   $('#model').innerHTML = meta.models.map(m => `<option value="${m.id}">${esc(m.label)} · $${m.input}/$${m.output} per M tokens</option>`).join('');
   if (!meta.models.some(m => m.id === saved.ai.model)) $('#model').insertAdjacentHTML('beforeend', `<option value="${esc(saved.ai.model)}">${esc(saved.ai.model)}</option>`);
@@ -504,7 +510,7 @@ $('#save').onclick = async () => {
     saved = j.config; draft = structuredClone(saved); restartNeeded = j.restart_needed; fill();
     if (!restartNeeded) { dirty('<span class="ok">Saved</span>'); flashTimer = setTimeout(() => dirty(), 2000); }
     // The tray registers a new shortcut within a second.
-    setTimeout(async () => { meta = await (await fetch('/api/config')).json(); status(meta.ai); hotkeyStatus(); }, 1500);
+    setTimeout(async () => { await readMeta(); status(meta.ai); hotkeyStatus(); }, 1500);
   } catch { dirty(`<span class="bad">${DOWN}</span>`); }
 };
 $('#restart').onclick = async () => {
@@ -540,7 +546,7 @@ $('#checkBtn').onclick = async () => {
     const j = await r.json(); if (j.error) throw new Error(j.error);
     showCheck(j);
     // Refresh what the check may have changed without discarding unsaved edits.
-    meta = await (await fetch('/api/config')).json();
+    await readMeta();
     for (const k of ['model', 'effort', 'chosen_by']) { if (draft.ai[k] === saved.ai[k]) draft.ai[k] = meta.config.ai[k]; saved.ai[k] = meta.config.ai[k]; }
     fill(); status(meta.ai);
   } catch (e) { $('#checkOut').innerHTML = `<div class="bad">${esc(e.message)}</div>`; }

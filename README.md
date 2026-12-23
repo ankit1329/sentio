@@ -103,7 +103,7 @@ Turn it on in Settings, from the tray menu or with `sentio widget on`.
 
 All but Mark also come in a vertical version. Drag the widget to move it; pull an end to make it
 longer, a side to make it bigger, or use Ctrl + wheel; right-click for its menu. Dropped on the
-taskbar it shrinks to fit and stays above it. Resting the pointer on it opens the popup, which
+taskbar it shrinks to fit and stays above it, even while Start is open. Resting the pointer on it opens the popup, which
 closes again when you move away unless you click. Lock, hover and click actions, where the
 popup opens, background strength, opacity, font, text size, colours, its own theme, snapping, click-through and hiding in full screen are in
 Settings.

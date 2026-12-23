@@ -1,18 +1,24 @@
 //! The floating widget: a small always-visible reading that can sit anywhere, the taskbar
-//! included. `look.rs` has its designs; this is its window. It lives in the tray thread,
-//! redraws only when something it shows has changed, and needs only the machine's own
-//! numbers, not its processes, so it costs next to nothing.
+//! included. `look.rs` has its designs; this is its window. It redraws only when something it
+//! shows has changed, and needs only the machine's own numbers, not its processes, so it
+//! costs next to nothing.
+//!
+//! On the taskbar it is a window *owned by* the taskbar: Windows then keeps it above the
+//! taskbar at all times, even while Start is open, so it never blinks. That also ties the
+//! input of the two threads together, so the widget has a thread of its own, on which
+//! nothing slow happens; the popup opens on the tray's.
 
 use std::cell::RefCell;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+use std::sync::{Arc, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -35,9 +41,17 @@ const T_RAISE: usize = 3;
 const T_FRAME: usize = 4;
 const T_WATCH: usize = 5;
 const WM_DATA: u32 = WM_APP + 1;
+const WM_LOOK: u32 = WM_APP + 2;
+
+/// How long a window must fill the screen before the widget makes way: some do for a moment.
+const FULL_FOR: Duration = Duration::from_millis(900);
+/// Changes the widget's level and nothing else, the taskbar's included.
+const LEVEL_ONLY: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
 
 /// The widget's window, for `nudge`; 0 without one.
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
+/// The widget's thread, for `look`; 0 until it runs.
+static THREAD: AtomicU32 = AtomicU32::new(0);
 
 /// New data is in. Called from the sampling thread.
 pub fn nudge() {
@@ -65,6 +79,8 @@ struct Screen {
     work: RECT,
     /// The strip of screen the taskbar occupies when shown.
     taskbar: Option<RECT>,
+    /// The taskbar's window, or null.
+    bar: HWND,
     dpi: f32,
 }
 
@@ -88,11 +104,10 @@ fn screen_at(x: i32, y: i32) -> Screen {
         GetMonitorInfoW(monitor, &mut info);
         let (mut dx, mut dy) = (96, 96);
         GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
-        let taskbar = taskbars().find(|&h| MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == monitor).and_then(|h| {
-            let mut r: RECT = zeroed();
-            (GetWindowRect(h, &mut r) != 0).then(|| taskbar_band(r, info.rcMonitor, info.rcWork))
-        });
-        Screen { all: info.rcMonitor, work: info.rcWork, taskbar, dpi: dx.max(96) as f32 / 96.0 }
+        let bar = taskbars().find(|&h| MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == monitor).unwrap_or(null_mut());
+        let mut r: RECT = zeroed();
+        let taskbar = (!bar.is_null() && GetWindowRect(bar, &mut r) != 0).then(|| taskbar_band(r, info.rcMonitor, info.rcWork));
+        Screen { all: info.rcMonitor, work: info.rcWork, taskbar, bar, dpi: dx.max(96) as f32 / 96.0 }
     }
 }
 
@@ -170,6 +185,7 @@ struct Drawn {
 
 struct Widget {
     hwnd: HWND,
+    born: Instant,
     hook: HWINEVENTHOOK,
     shared: Arc<Shared>,
     /// What is on screen, including a drag that is not saved yet.
@@ -209,6 +225,13 @@ struct Widget {
     hushed: bool,
     drag: Option<Drag>,
     hidden: bool,
+    /// The taskbar of the screen it is on, or null.
+    bar: HWND,
+    /// Since when another window has filled the screen, and whether that counts yet.
+    full_since: Option<Instant>,
+    full: bool,
+    /// Windows would not let it hold on to the taskbar: it needs a new window.
+    refused: bool,
 }
 
 thread_local! {
@@ -228,6 +251,8 @@ impl Widget {
         };
         let mut spec = Spec::new(&self.cfg, &self.app_theme, self.light);
         let docked = screen.taskbar.filter(|_| self.cfg.docked);
+        self.bar = screen.bar;
+        self.hold();
         if let Some(bar) = &docked {
             spec.dock(height(bar) > width(bar));
         }
@@ -347,8 +372,30 @@ impl Widget {
             let style = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
             let through = WS_EX_TRANSPARENT as isize;
             SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, if self.cfg.click_through { style | through } else { style & !through });
-            let level = if self.cfg.on_top { HWND_TOPMOST } else { HWND_NOTOPMOST };
-            SetWindowPos(self.hwnd, level, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        self.hold();
+        self.raise();
+    }
+
+    fn raise(&self) {
+        let level = if self.cfg.on_top { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        unsafe { SetWindowPos(self.hwnd, level, 0, 0, 0, 0, LEVEL_ONLY) };
+    }
+
+    /// Holds on to the taskbar while on it: what the taskbar owns stays above it, whatever
+    /// happens. Not while something fills the screen, when the taskbar sinks. True if held.
+    ///
+    /// While Start is open Windows lifts both to a level of their own, where `GetWindow` finds
+    /// no owner; setting it again there would undo it for good. So this asks for the stored one.
+    fn hold(&mut self) -> bool {
+        let owner = if self.cfg.docked && self.cfg.on_top && !self.full { self.bar as isize } else { 0 };
+        unsafe {
+            if GetWindowLongPtrW(self.hwnd, GWLP_HWNDPARENT) != owner {
+                SetWindowLongPtrW(self.hwnd, GWLP_HWNDPARENT, owner);
+                self.raise();
+                self.refused = GetWindowLongPtrW(self.hwnd, GWLP_HWNDPARENT) != owner && IsWindow(self.bar) != 0;
+            }
+            owner != 0 && !self.refused
         }
     }
 
@@ -362,10 +409,11 @@ impl Widget {
         self.cfg = saved;
     }
 
-    /// The taskbar rises above everything when it is used: go back on top of it, and only
-    /// of it, so menus and other programs' windows are never covered.
+    /// Makes way for a film or a game, and sees to it that the taskbar stays below.
     fn settle(&mut self) {
-        let hide = self.cfg.hide_fullscreen && full_screen_on(&self.rect);
+        self.full_since = if full_screen_on(&self.rect, self.bar) { self.full_since.or_else(|| Some(Instant::now())) } else { None };
+        self.full = self.full_since.is_some_and(|t| t.elapsed() >= FULL_FOR);
+        let hide = self.cfg.hide_fullscreen && self.full;
         if hide != self.hidden {
             self.hidden = hide;
             unsafe { ShowWindow(self.hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE }) };
@@ -374,9 +422,11 @@ impl Widget {
                 self.refresh();
             }
         }
-        if hide || !self.cfg.on_top || !self.cfg.docked {
+        if hide || self.hold() || !self.cfg.on_top || !self.cfg.docked {
             return;
         }
+        // Not held: go back on top of the taskbar, and only of it, so menus and other
+        // programs' windows are never covered.
         let bars: Vec<HWND> = taskbars().collect();
         let mut above = self.hwnd;
         for _ in 0..200 {
@@ -385,7 +435,7 @@ impl Widget {
                 break;
             }
             if bars.contains(&above) {
-                unsafe { SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
+                self.raise();
                 break;
             }
         }
@@ -514,7 +564,7 @@ impl Widget {
 }
 
 /// True when the window in use covers this whole screen (a film, a game, a presentation).
-fn full_screen_on(widget: &RECT) -> bool {
+fn full_screen_on(widget: &RECT, bar: HWND) -> bool {
     unsafe {
         let front = GetForegroundWindow();
         let mut r: RECT = zeroed();
@@ -529,6 +579,12 @@ fn full_screen_on(widget: &RECT) -> bool {
         if IsZoomed(front) != 0 && GetWindowLongPtrW(front, GWL_STYLE) as u32 & WS_CAPTION == WS_CAPTION {
             return false;
         }
+        // Nor does anything of Explorer's own, such as the task switcher.
+        let (mut its, mut shell) = (0, 0);
+        GetWindowThreadProcessId(front, &mut its);
+        if !bar.is_null() && GetWindowThreadProcessId(bar, &mut shell) != 0 && its == shell {
+            return false;
+        }
         let mut name = [0u16; 64];
         let n = GetClassNameW(front, name.as_mut_ptr(), 64).max(0) as usize;
         let name = String::from_utf16_lossy(&name[..n]);
@@ -537,23 +593,36 @@ fn full_screen_on(widget: &RECT) -> bool {
     }
 }
 
-/// Does what a click, a middle click or the menu asks for.
-fn act(shared: &Arc<Shared>, action: &str, hwnd: HWND, rect: RECT, hovered: bool) {
+/// What the widget wants from the popup.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Want {
+    /// The pointer rests on the widget.
+    Hover,
+    Toggle,
+    Open,
+    Ask,
+}
+
+/// Does it. Runs on the popup's thread; see `desktop::popup_for_widget`.
+pub fn open_popup(shared: &Arc<Shared>, want: Want, hwnd: isize, rect: RECT) {
     let beside = Anchor::Beside(rect, Side::parse(&shared.cfg().widget.popup_side));
+    if !popup::is_open() {
+        popup::show(shared, beside, (want == Want::Hover).then_some(hwnd as HWND));
+    } else if want != Want::Hover && !popup::pin() && want == Want::Toggle {
+        popup::close();
+    }
+    if want == Want::Ask {
+        popup::ask();
+    }
+}
+
+/// Does what a click, a middle click or the menu asks for.
+fn act(shared: &Arc<Shared>, action: &str, hwnd: HWND, rect: RECT) {
     let page = |p: &str| crate::open_browser(&format!("http://127.0.0.1:{}/{p}", shared.port));
+    let popup = |want| crate::desktop::popup_for_widget(want, hwnd as isize, rect);
     match action {
-        "popup" | "ask" => {
-            if hovered {
-                popup::show(shared, beside, Some(hwnd));
-            } else if action == "popup" && !popup::pin() && popup::is_open() {
-                popup::close();
-            } else if !popup::is_open() {
-                popup::show(shared, beside, None);
-            }
-            if action == "ask" {
-                popup::ask();
-            }
-        }
+        "popup" => popup(Want::Toggle),
+        "ask" => popup(Want::Ask),
         "dashboard" => page(""),
         "settings" => page("settings"),
         "taskmgr" => crate::open_browser("taskmgr.exe"),
@@ -609,8 +678,8 @@ fn menu(hwnd: HWND) {
         });
     };
     match picked {
-        M_OPEN if !popup::is_open() => act(&shared, "popup", hwnd, rect, false),
-        M_DASHBOARD => act(&shared, "dashboard", hwnd, rect, false),
+        M_OPEN => crate::desktop::popup_for_widget(Want::Open, hwnd as isize, rect),
+        M_DASHBOARD => act(&shared, "dashboard", hwnd, rect),
         M_SETTINGS => crate::open_browser(&format!("http://127.0.0.1:{}/settings#widget", shared.port)),
         M_HORIZONTAL => change(&|c| c.layout = "horizontal".into()),
         M_VERTICAL => change(&|c| c.layout = "vertical".into()),
@@ -674,7 +743,7 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 Some((w.shared.clone(), w.cfg.on_click.clone(), w.rect))
             });
             if let Some(Some((shared, action, rect))) = click {
-                act(&shared, &action, hwnd, rect, false);
+                act(&shared, &action, hwnd, rect);
             }
             return 0;
         }
@@ -689,7 +758,7 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         WM_MBUTTONUP => {
             if let Some((shared, action, rect)) = with(|w| (w.shared.clone(), w.cfg.on_middle_click.clone(), w.rect)) {
-                act(&shared, &action, hwnd, rect, false);
+                act(&shared, &action, hwnd, rect);
             }
             return 0;
         }
@@ -735,8 +804,15 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         WM_TIMER => {
             if wparam == T_WATCH {
-                // The taskbar can rise, and a film or a page fill the screen, without a word.
-                with(Widget::settle);
+                // A film or a page can fill the screen without a word.
+                if with(|w| {
+                    w.settle();
+                    w.refused && w.drag.is_none() && w.born.elapsed() > Duration::from_secs(60)
+                }) == Some(true)
+                {
+                    close();
+                    crate::desktop::poke();
+                }
                 return 0;
             }
             unsafe { KillTimer(hwnd, wparam) };
@@ -753,9 +829,8 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 T_SAVE => _ = with(Widget::save),
                 T_RAISE => _ = with(Widget::settle),
                 T_HOVER => {
-                    let open = with(|w| (w.over && !w.hushed && w.drag.is_none()).then(|| (w.shared.clone(), w.rect))).flatten();
-                    if let Some((shared, rect)) = open.filter(|_| !popup::is_open()) {
-                        act(&shared, "popup", hwnd, rect, true);
+                    if let Some(rect) = with(|w| (w.over && !w.hushed && w.drag.is_none()).then_some(w.rect)).flatten() {
+                        crate::desktop::popup_for_widget(Want::Hover, hwnd as isize, rect);
                     }
                 }
                 _ => {}
@@ -768,13 +843,31 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 w.refresh();
             });
         }
+        // Explorer restarted and took the widget along with its taskbar: come back.
+        WM_NCDESTROY if forget(hwnd) => crate::desktop::poke(),
+        m if m == taskbar_created() => _ = with(Widget::refresh),
         _ => {}
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-/// Another window came to the front: the taskbar may now be above the widget, or something
-/// may have gone full screen. Checked at once, and again when Windows has finished.
+/// What Windows tells every window when there is a new taskbar.
+fn taskbar_created() -> u32 {
+    static ID: OnceLock<u32> = OnceLock::new();
+    *ID.get_or_init(|| unsafe { RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()) })
+}
+
+/// Lets go of a widget whose window is gone. False when it is not (or no longer) ours.
+fn forget(hwnd: HWND) -> bool {
+    let ours = |w: &mut Option<Box<Widget>>| if w.as_ref().is_some_and(|w| w.hwnd == hwnd) { w.take() } else { None };
+    let Some(w) = WIDGET.with(|w| w.try_borrow_mut().ok().and_then(|mut w| ours(&mut w))) else { return false };
+    WINDOW.store(0, Ordering::Relaxed);
+    unsafe { UnhookWinEvent(w.hook) };
+    true
+}
+
+/// Another window came to the front: something may have gone full screen, or stopped being
+/// so. Checked at once, and again when Windows has finished.
 unsafe extern "system" fn front_changed(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
     with(|w| {
         w.settle();
@@ -782,13 +875,51 @@ unsafe extern "system" fn front_changed(_: HWINEVENTHOOK, _: u32, _: HWND, _: i3
     });
 }
 
-/// Called by the tray loop when settings may have changed: creates, updates or removes the
-/// widget. New numbers reach it by `nudge`.
-pub fn tick(shared: &Arc<Shared>, cfg: &crate::config::Config) {
+/// Called by the tray when settings may have changed. New numbers come by `nudge`.
+pub fn look(shared: &Arc<Shared>) {
+    static STARTED: Once = Once::new();
+    let id = THREAD.load(Ordering::Relaxed);
+    if id != 0 {
+        unsafe { PostThreadMessageW(id, WM_LOOK, 0, 0) };
+    } else if shared.cfg().widget.enabled {
+        STARTED.call_once(|| {
+            let shared = shared.clone();
+            let _ = std::thread::Builder::new().name("widget".into()).stack_size(512 * 1024).spawn(move || run(&shared));
+        });
+    }
+}
+
+/// The widget's thread. Once started it stays, asleep when there is no widget.
+fn run(shared: &Arc<Shared>) {
+    unsafe {
+        let mut msg: MSG = zeroed();
+        // Creates the queue that `look` posts to.
+        PeekMessageW(&mut msg, null_mut(), WM_USER, WM_USER, PM_NOREMOVE);
+        THREAD.store(GetCurrentThreadId(), Ordering::Relaxed);
+        tick(shared);
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.hwnd.is_null() && msg.message == WM_LOOK {
+                tick(shared);
+            } else {
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+}
+
+/// Creates, updates or removes the widget to match the settings.
+fn tick(shared: &Arc<Shared>) {
+    if shared.quit.load(Ordering::Relaxed) {
+        return close();
+    }
+    let cfg = &shared.cfg();
     if !cfg.widget.enabled {
         shared.widget_needs(0);
         leave();
         return;
+    }
+    if let Some(gone) = with(|w| w.hwnd).filter(|&h| unsafe { IsWindow(h) } == 0) {
+        forget(gone);
     }
     if with(|_| ()).is_none() && WIDGET.with(|w| w.try_borrow().is_ok_and(|w| w.is_none())) {
         open(shared, &cfg.widget);
@@ -820,7 +951,7 @@ pub fn tick(shared: &Arc<Shared>, cfg: &crate::config::Config) {
 
 fn open(shared: &Arc<Shared>, cfg: &WidgetConfig) {
     crate::paint::start();
-    static ONCE: std::sync::Once = std::sync::Once::new();
+    static ONCE: Once = Once::new();
     let class = wide("SentioWidget");
     ONCE.call_once(|| unsafe {
         let mut wc: WNDCLASSW = zeroed();
@@ -853,6 +984,7 @@ fn open(shared: &Arc<Shared>, cfg: &WidgetConfig) {
     let hook = unsafe { SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, null_mut(), Some(front_changed), 0, 0, WINEVENT_OUTOFCONTEXT) };
     let mut w = Box::new(Widget {
         hwnd,
+        born: Instant::now(),
         hook,
         shared: shared.clone(),
         cfg: cfg.clone(),
@@ -884,6 +1016,10 @@ fn open(shared: &Arc<Shared>, cfg: &WidgetConfig) {
         hushed: false,
         drag: None,
         hidden: false,
+        bar: null_mut(),
+        full_since: None,
+        full: false,
+        refused: false,
     });
     w.adopt(cfg.clone());
     // Finds its place without motion, then rises into it.
@@ -914,7 +1050,7 @@ fn leave() {
     }
 }
 
-pub fn close() {
+fn close() {
     let Some(w) = WIDGET.with(|w| w.try_borrow_mut().ok().and_then(|mut w| w.take())) else { return };
     WINDOW.store(0, Ordering::Relaxed);
     unsafe {
@@ -935,7 +1071,7 @@ mod tests {
         let all = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
         let work = RECT { bottom: 1032, ..all };
         let bar = taskbar_band(RECT { left: 0, top: 1032, right: 1920, bottom: 1080 }, all, work);
-        let s = Screen { all, work, taskbar: Some(bar), dpi: 1.0 };
+        let s = Screen { all, work, taskbar: Some(bar), bar: null_mut(), dpi: 1.0 };
         let mut c = WidgetConfig::default();
         assert_eq!(corner(&c, &s, 200, 28), (1708, 992)); // never placed: above the clock
         (c.x, c.y, c.from_right, c.from_bottom) = (Some(1900), Some(500), true, false);
