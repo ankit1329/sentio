@@ -227,7 +227,7 @@ section{animation:rise .35s var(--ease) backwards}section:nth-of-type(2){animati
     <h2>Monitoring</h2>
     <div class="grid">
       <label class="f">Top items per resource<input type="number" min="1" max="20" data-k="top_n"></label>
-      <label class="f">Data updates every<select data-k="sample_ms_active" data-number id="updates"></select><span class="h">In the widget, the popup and the dashboard alike. Faster uses more CPU; the list of apps refreshes once a second at most.</span></label>
+      <label class="f">Data updates every<select data-k="sample_ms_active" data-number id="updates"></select><span class="h">In the widget, the popup and the dashboard alike. Faster uses more CPU; the list of apps refreshes every 2 seconds at most in the popup, and every second in the dashboard.</span></label>
       <label class="f">In the background, every (ms)<input type="number" min="1000" max="60000" step="500" data-k="sample_ms_idle"><span class="h">For history and alerts, when nothing of Sentio is on screen.</span></label>
       <label class="f">Keep history (days)<input type="number" min="1" max="365" data-k="history_days"></label>
     </div>

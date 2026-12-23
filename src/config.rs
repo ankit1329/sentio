@@ -307,7 +307,7 @@ impl Default for Config {
             port: 7878,
             top_n: 5,
             sample_ms_active: 1000,
-            sample_ms_idle: 5000,
+            sample_ms_idle: 10_000,
             history_days: 14,
             ui: UiConfig::default(),
             widget: WidgetConfig::default(),

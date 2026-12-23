@@ -27,9 +27,9 @@ on a 14-thread laptop with about 480 processes:
 
 | State | CPU (share of one core) | Private memory |
 |---|---|---|
-| Tray only | about 0.4% | 6–10 MB |
-| Widget showing | 0.6–0.7% for CPU and RAM; about 2% for six animated gauges with GPU (5% at 100 ms) | 4–11 MB |
-| Popup open | about 3.5% | 14–19 MB |
+| Tray only | about 0.3% | 6–10 MB |
+| Widget showing | about 0.6% for CPU and RAM; about 2% for six animated gauges with GPU (5% at 100 ms) | 4–11 MB |
+| Popup open | about 3% | 14–19 MB |
 
 ## Use
 
@@ -116,7 +116,8 @@ widget uses more lines, then smaller text, and at last shows how many are left o
 
 It redraws only when a number it shows changes. **Data updates every** in Settings (100 ms to 5 s,
 1 s by default) covers the widget, popup and dashboard alike; the list of processes is read once a
-second at most, and every 5 s while only the widget shows.
+second at most for the dashboard, every 2 s for the popup, and every 10 s while only the widget
+shows.
 
 ## AI
 
@@ -149,7 +150,7 @@ from the same reply). Memory, paging, disks and network adapters are asked direc
 are kept only for CPU utility, the GPU and the temperature. The TCP table is read every 2.5 s
 while someone is looking. A widget reads only what it shows, and between two readings only the
 gauges that move are redrawn. The tray sleeps until something changes. Command lines and working directories are read once per dev-tool process and
-refreshed every 30 s. When nobody is looking, sampling slows to every 5 s, the slow-changing
+refreshed every 30 s. When nobody is looking, sampling slows to every 10 s, the slow-changing
 parts are refreshed less often and the service runs in Windows' efficiency mode. The service is
 localhost-only, rejects foreign Host headers, and POSTs need an `X-Sentio` header.
 

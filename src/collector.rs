@@ -216,7 +216,7 @@ impl Collector {
             self.tcp = win::tcp_summary(&mut self.tcp_buf);
             self.tcp_t = Some(now);
         }
-        if watched || gpu || self.tick % 3 == 1 {
+        if watched || gpu || self.tick % 2 == 1 {
             self.sample_gpu();
         }
         if watched && due(Some(self.ram_t), 10_000) {

@@ -224,12 +224,13 @@ fn own_usage(procs: &[Proc], my_pid: u32, sample_ms: u64) -> SelfStats {
 }
 
 /// How often to read the machine, and how often all its processes too.
-/// Processes are read at most once a second, and no more often than when idle if only the
-/// widget is up: they are most of the cost, and the numbers it shows do not need them.
-fn pace(cfg: &Config, active: bool, widget: bool) -> (Duration, Duration) {
+/// Processes are read at most once a second for the dashboard, every two seconds for the
+/// popup, and no more often than when idle if only the widget is up: they are most of the
+/// cost, and the numbers it shows do not need them.
+fn pace(cfg: &Config, active: bool, dashboard: bool, widget: bool) -> (Duration, Duration) {
     let (update, idle) = (cfg.sample_ms_active, cfg.sample_ms_idle);
     let (every, full) = match (active, widget) {
-        (true, _) => (update, update.max(1000)),
+        (true, _) => (update, update.max(if dashboard { 1000 } else { 2000 })),
         (false, true) => (update, idle),
         _ => (idle, idle),
     };
@@ -244,6 +245,7 @@ pub fn run(shared: Arc<Shared>) {
     let mut seq = 0u64;
     let mut last = Instant::now();
     let mut fulls = 0u64;
+    let mut summed_up = Instant::now();
     let mut last_digest_check = String::new();
     let mut auto_check_tried = false;
     let mut efficient = false;
@@ -272,7 +274,7 @@ pub fn run(shared: Arc<Shared>) {
         let t0 = Instant::now();
         let cfg = shared.cfg();
         let widget = shared.widget.load(Ordering::Relaxed);
-        let (every, full) = pace(&cfg, active, widget > 0);
+        let (every, full) = pace(&cfg, active, shared.clients.load(Ordering::Relaxed) > 0, widget > 0);
         let needs = widget | if active { need::ALL } else { 0 };
         let shows = |ids: &[String]| ids.iter().any(|i| i == "ssd");
         col.want_drive_temp = (active && shows(&cfg.ui.popup_stats)) || (widget > 0 && shows(&cfg.widget.metrics));
@@ -283,6 +285,12 @@ pub fn run(shared: Arc<Shared>) {
             let was = shared.current();
             let mut system = was.system.clone();
             col.quick(&mut system, needs);
+            // The line at the top must agree with the numbers under it, but stay readable.
+            let mut headline = was.headline.clone();
+            if active && t0.duration_since(summed_up) + every / 2 >= Duration::from_secs(1) {
+                headline = analysis::headline(&system, &was.apps, &was.findings);
+                summed_up = t0;
+            }
             shared.publish(Snapshot {
                 seq,
                 system,
@@ -290,7 +298,7 @@ pub fn run(shared: Arc<Shared>) {
                 apps: was.apps.clone(),
                 projects: was.projects.clone(),
                 findings: was.findings.clone(),
-                headline: was.headline.clone(),
+                headline,
                 me: was.me.clone(),
             });
             shared.rest(every.saturating_sub(t0.elapsed()));
@@ -313,7 +321,7 @@ pub fn run(shared: Arc<Shared>) {
         for (f, d) in &outcome.ended {
             store::log_event("end", f, Some(*d));
         }
-        let headline = analysis::headline(&sys, &apps, &outcome.findings);
+        let mut headline = analysis::headline(&sys, &apps, &outcome.findings);
         let me = own_usage(&procs, my_pid, every.as_millis() as u64);
 
         shared.hist.write().unwrap().record(&sys, &apps, &projects, &procs);
@@ -325,6 +333,10 @@ pub fn run(shared: Arc<Shared>) {
         if every < full {
             col.quick(&mut system, needs);
         }
+        if active {
+            headline = analysis::headline(&system, &apps, &outcome.findings);
+        }
+        summed_up = t0;
         let crit_started: Vec<Finding> = outcome.started.iter().filter(|f| f.level == "crit").cloned().collect();
         shared.publish(Snapshot {
             seq,
@@ -386,15 +398,16 @@ mod tests {
 
     #[test]
     fn processes_are_read_no_more_than_needed() {
-        let ms = |update, active, widget| {
+        let ms = |update, active, dashboard, widget| {
             let cfg = Config { sample_ms_active: update, sample_ms_idle: 5000, ..Default::default() };
-            let (every, full) = pace(&cfg, active, widget);
+            let (every, full) = pace(&cfg, active, dashboard, widget);
             (every.as_millis(), full.as_millis())
         };
-        assert_eq!(ms(100, true, true), (100, 1000));
-        assert_eq!(ms(3000, true, false), (3000, 3000));
-        assert_eq!(ms(100, false, true), (100, 5000));
-        assert_eq!(ms(5000, false, true), (5000, 5000));
-        assert_eq!(ms(100, false, false), (5000, 5000));
+        assert_eq!(ms(100, true, true, true), (100, 1000));
+        assert_eq!(ms(1000, true, false, true), (1000, 2000));
+        assert_eq!(ms(3000, true, false, false), (3000, 3000));
+        assert_eq!(ms(100, false, false, true), (100, 5000));
+        assert_eq!(ms(5000, false, false, true), (5000, 5000));
+        assert_eq!(ms(100, false, false, false), (5000, 5000));
     }
 }
