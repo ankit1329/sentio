@@ -1,4 +1,4 @@
-//! Local aggregation for digests. The script does the counting; Claude only
+//! Local aggregation for digests. The script does the counting; the AI only
 //! narrates what these numbers already say.
 
 use std::collections::HashMap;

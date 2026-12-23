@@ -10,11 +10,12 @@ use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use tao::event::{Event, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::engine::Shared;
-use crate::popup;
+use crate::popup::{self, Anchor};
+use crate::widget;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -57,7 +58,7 @@ fn load_icon(state: &str, light_taskbar: bool) -> Option<Icon> {
 }
 
 /// Windows reports the taskbar's theme separately from the apps' theme.
-fn taskbar_is_light() -> bool {
+pub fn taskbar_is_light() -> bool {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
     let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
     let val = wide("SystemUsesLightTheme");
@@ -150,9 +151,11 @@ pub fn run_tray(shared: Arc<Shared>) -> ! {
     let m_open = MenuItem::new("Open Sentio", true, None);
     let m_dash = MenuItem::new("Dashboard", true, None);
     let m_settings = MenuItem::new("Settings", true, None);
+    let m_widget = CheckMenuItem::new("Show widget", true, shared.cfg().widget.enabled, None);
     let m_quit = MenuItem::new("Quit Sentio", true, None);
-    let _ = menu.append_items(&[&m_open, &m_dash, &m_settings, &PredefinedMenuItem::separator(), &m_quit]);
-    let (id_open, id_dash, id_settings, id_quit) = (m_open.id().clone(), m_dash.id().clone(), m_settings.id().clone(), m_quit.id().clone());
+    let _ = menu.append_items(&[&m_open, &m_dash, &m_settings, &m_widget, &PredefinedMenuItem::separator(), &m_quit]);
+    let (id_open, id_dash, id_settings, id_widget, id_quit) =
+        (m_open.id().clone(), m_dash.id().clone(), m_settings.id().clone(), m_widget.id().clone(), m_quit.id().clone());
     let mut menu_slot = Some(menu);
 
     let port = shared.port;
@@ -197,23 +200,28 @@ pub fn run_tray(shared: Arc<Shared>) -> ! {
                     popup::close();
                 } else {
                     let cx = rect.position.x + rect.size.width as f64 / 2.0;
-                    popup::show(&shared, Some((cx, rect.position.y)));
+                    popup::show(&shared, Anchor::Tray(cx, rect.position.y), None);
                 }
             }
             Event::UserEvent(TrayEvent::Toggle) => {
                 if !popup::close() {
-                    popup::show(&shared, None);
+                    popup::show(&shared, Anchor::Corner, None);
                 }
             }
             Event::UserEvent(TrayEvent::Menu(e)) => {
                 if e.id == id_open {
-                    popup::show(&shared, None);
+                    popup::show(&shared, Anchor::Corner, None);
                 } else if e.id == id_dash {
                     crate::open_browser(&format!("http://127.0.0.1:{port}/"));
                 } else if e.id == id_settings {
                     crate::open_browser(&format!("http://127.0.0.1:{port}/settings"));
+                } else if e.id == id_widget {
+                    let mut c = shared.cfg();
+                    c.widget.enabled = !c.widget.enabled;
+                    shared.set_cfg(c);
                 } else if e.id == id_quit {
                     popup::close();
+                    widget::close();
                     shared.quit.store(true, Ordering::Relaxed);
                     shared.touch();
                     tray = None;
@@ -256,6 +264,11 @@ pub fn run_tray(shared: Arc<Shared>) -> ! {
                 let _ = t.set_tooltip(Some(&tip));
             }
         }
+        widget::tick(&shared);
+        let shown = shared.cfg().widget.enabled;
+        if m_widget.is_checked() != shown {
+            m_widget.set_checked(shown);
+        }
         // A shortcut changed in Settings applies at once.
         if let Some(mgr) = &hotkeys {
             let wanted = shared.cfg().ui.hotkey;
@@ -269,6 +282,7 @@ pub fn run_tray(shared: Arc<Shared>) -> ! {
         }
         if shared.quit.load(Ordering::Relaxed) {
             popup::close();
+            widget::close();
             *control_flow = ControlFlow::Exit;
         }
     })

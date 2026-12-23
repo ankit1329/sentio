@@ -6,34 +6,35 @@
 <title>Sentio</title><link rel="icon" id="fav" href="/favicon.svg"><link rel="stylesheet" href="/themes.css">
 <style>
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);font:13px/1.45 system-ui,Segoe UI,sans-serif}
+body{margin:0;background:var(--bg);color:var(--text);font:13px/1.45 var(--sans)}
 header{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);padding:10px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 .pill{padding:2px 10px;border-radius:999px;font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.04em}
 #headline{font-size:15px;font-weight:600;flex:1;min-width:240px}
-header select,header button,button{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font:inherit;cursor:pointer}
+header select,header button,button{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:calc(6px*var(--round));padding:4px 8px;font:inherit;cursor:pointer}
 button:hover{border-color:var(--accent)}
 button:disabled{opacity:.5;cursor:default}
 main{padding:12px 16px;display:grid;gap:12px}
 .row{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px;min-width:0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:calc(8px*var(--round));padding:10px 12px;min-width:0}
 .card h3{margin:0 0 6px;font-size:12px;font-weight:600;color:var(--dim);text-transform:uppercase;letter-spacing:.05em;display:flex;justify-content:space-between;align-items:center;gap:6px}
 .big{font-size:22px;font-weight:600}
 .sub{color:var(--dim);font-size:12px}
 .kv{display:flex;justify-content:space-between;gap:8px;font-size:12px}
 .kv span:first-child{color:var(--dim)}.kv span:last-child{text-align:right}
-.bar{height:4px;background:var(--line);border-radius:2px;overflow:hidden;margin:3px 0 2px}
+.bar{height:4px;background:var(--line);border-radius:calc(2px*var(--round));overflow:hidden;margin:3px 0 2px}
 .bar i{display:block;height:100%;background:var(--accent)}
 canvas.spark{width:100%;height:28px;display:block}
-.item{display:grid;grid-template-columns:1fr auto;gap:2px 8px;padding:5px 4px;border-radius:5px;cursor:pointer}
+.item{display:grid;grid-template-columns:1fr auto;gap:2px 8px;padding:5px 4px;border-radius:calc(5px*var(--round));cursor:pointer}
 .item:hover{background:var(--tile-hover)}
 .item .name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .item .val{font-variant-numeric:tabular-nums;font-weight:600;text-align:right}
 .item .meta{grid-column:1/-1;color:var(--dim);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .item canvas{grid-column:1/-1;height:16px;width:100%}
-.count{display:inline-block;margin-left:6px;padding:0 6px;border-radius:9px;background:var(--track);color:var(--dim);font-size:11px}
-.finding{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;padding:6px 8px;border-left:3px solid var(--dim);background:var(--tile);border-radius:4px;margin-bottom:6px}
+.count{display:inline-block;margin-left:6px;padding:0 6px;border-radius:calc(9px*var(--round));background:var(--track);color:var(--dim);font-size:11px}
+.finding{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;padding:6px 8px;border-left:3px solid var(--dim);background:var(--tile);border-radius:calc(4px*var(--round));margin-bottom:6px}
 .finding.warn{border-color:var(--strained)}.finding.crit{border-color:var(--critical)}.finding.info{border-color:var(--accent)}
 .finding b{grid-column:2}.finding .sub{grid-column:2}
+#vitals{grid-template-columns:repeat(auto-fit,minmax(196px,1fr))}
 .tops{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
 table{width:100%;border-collapse:collapse;font-size:12px}
 th,td{text-align:left;padding:4px 6px;border-bottom:1px solid var(--line);vertical-align:top}
@@ -41,7 +42,7 @@ th{color:var(--dim);font-weight:500}
 td.n{text-align:right;font-variant-numeric:tabular-nums}
 #drawer{position:fixed;top:0;right:0;width:min(720px,100%);height:100%;background:var(--panel);border-left:1px solid var(--line);transform:translateX(100%);transition:transform .2s;z-index:10;overflow:auto;padding:14px}
 #drawer.open{transform:none}
-.insight{background:rgba(140,123,255,.08);border:1px solid rgba(140,123,255,.45);box-shadow:0 0 24px rgba(140,123,255,.15);border-radius:10px;padding:10px 12px;margin-top:8px}
+.insight{background:rgba(140,123,255,.08);border:1px solid rgba(140,123,255,.45);box-shadow:0 0 24px rgba(140,123,255,.15);border-radius:calc(10px*var(--round));padding:10px 12px;margin-top:8px}
 .insight ul{margin:6px 0 0 16px;padding:0}
 .err{color:var(--critical)}
 .mono{font-family:ui-monospace,Consolas,monospace;font-size:11px;word-break:break-all;color:var(--dim);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;cursor:pointer}
@@ -53,6 +54,8 @@ td.n{text-align:right;font-variant-numeric:tabular-nums}
 .brand{display:flex;align-items:center;gap:8px;font-weight:600;font-size:16px;letter-spacing:-.01em}.brand svg{width:26px;height:26px}#core{transition:fill .6s cubic-bezier(.2,.8,.2,1)}
 @keyframes breathe{0%,100%{transform:scale(1)}50%{transform:scale(1.14)}}#core{transform-box:fill-box;transform-origin:center;animation:breathe 4.8s ease-in-out infinite}
 @media (prefers-reduced-motion: reduce){#core{animation:none}}
+button,.card,.row,tr,select{transition:background-color .15s var(--ease),border-color .15s var(--ease),color .15s var(--ease)}
+button:active{transform:scale(.97)}
 </style>
 </head>
 <body>
@@ -66,7 +69,7 @@ td.n{text-align:right;font-variant-numeric:tabular-nums}
   <label class="sub">Top
     <select id="topn"><option>3</option><option>5</option><option>10</option></select>
   </label>
-  <button id="askAll">Ask Claude</button>
+  <button id="askAll">Ask AI</button>
   <a href="/settings" style="color:var(--dim);font-size:12px">Settings</a>
   <span id="self" class="sub"></span>
 </header>
@@ -78,7 +81,7 @@ td.n{text-align:right;font-variant-numeric:tabular-nums}
   <div class="row">
     <div class="card"><h3>Listening ports <button id="refreshPorts">↻</button></h3><div id="ports" class="sub">…</div></div>
     <div class="card"><h3>Digest
-        <span class="tabs"><button data-p="hour">Last hour</button><button data-p="day" class="on">Today</button><button id="genDigest">Write with Claude</button></span></h3>
+        <span class="tabs"><button data-p="hour">Last hour</button><button data-p="day" class="on">Today</button><button id="genDigest">Write with AI</button></span></h3>
       <div id="digest" class="sub">…</div></div>
   </div>
   <div class="card"><h3>AI usage</h3><div id="budget" class="sub">…</div></div>
@@ -87,33 +90,35 @@ td.n{text-align:right;font-variant-numeric:tabular-nums}
 <script>
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const fmtB = v => { v = +v || 0; const a = Math.abs(v);
-  return a >= 1073741824 ? (v/1073741824).toFixed(1)+' GB' : a >= 1048576 ? (v/1048576).toFixed(0)+' MB' : a >= 1024 ? (v/1024).toFixed(0)+' KB' : v.toFixed(0)+' B'; };
-const pct = v => (+v || 0).toFixed(0) + '%';
+const one = v => { v = +v || 0; return v >= 99.95 ? v.toFixed(0) : v.toFixed(1); }; // at most one decimal
+const fmtB = v => { v = +v || 0; let i = 0; while (Math.abs(v) >= 999.5 && i < 4) { v /= 1024; i++; } return (i ? one(v) : v.toFixed(0)) + ' ' + ['B', 'KB', 'MB', 'GB', 'TB'][i]; };
+const pct = v => one(v) + '%';
+const speed = v => fmtB(v) + '/s';
 const colors = {calm:'var(--calm)',busy:'var(--busy)',strained:'var(--strained)',critical:'var(--critical)'};
-const TITLES = {cpu:'CPU',memory:'Memory (private commit)',io:'Disk & file I/O',gpu:'GPU',faults:'Hard page faults',handles:'Handles',net:'TCP connections'};
+const TITLES = {cpu:'CPU',memory:'RAM',io:'Disk & file I/O',gpu:'GPU',faults:'Hard page faults',handles:'Handles',net:'TCP connections'};
 let mode = 'app', topn = '5', es, last, digestPeriod = 'day';
-const ring = {cpu:[],commit:[],disk:[],gpu:[],net:[]};
+const ring = {cpu:[],ram:[],disk:[],gpu:[],net:[]};
 
 function spark(c, data, color, max) {
   if (!c) return; const w = c.width = c.clientWidth * devicePixelRatio, h = c.height = c.clientHeight * devicePixelRatio;
   const x = c.getContext('2d'); x.clearRect(0,0,w,h); if (!data || data.length < 2) return;
   const m = max || Math.max(...data, 1e-9); x.beginPath();
   data.forEach((v,i) => { const px = i/(data.length-1)*w, py = h - Math.min(v/m,1)*(h-2) - 1; i ? x.lineTo(px,py) : x.moveTo(px,py); });
-  x.strokeStyle = color || '#6ea8fe'; x.lineWidth = 1.5*devicePixelRatio; x.stroke();
+  x.strokeStyle = color || themed('--accent'); x.lineWidth = 1.5*devicePixelRatio; x.stroke();
 }
 
 // The core of the mark, the favicon and the tab title all carry the machine's state.
-const STATE_COLOR = {calm:'#3EE6B0',busy:'#FFD166',strained:'#FF9F43',critical:'#FF4D6D'};
+const themed = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 let lastState;
 function setState(st) {
   if (st === lastState) return; lastState = st;
-  const c = STATE_COLOR[st] || '#F5F5FB';
+  const c = themed('--' + st) || themed('--text');
   $('#core').setAttribute('fill', c);
   const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><defs><linearGradient id='g' x1='20' y1='6' x2='44' y2='58' gradientUnits='userSpaceOnUse'><stop offset='0' stop-color='%236BE4FF'/><stop offset='.52' stop-color='%238C7BFF'/><stop offset='1' stop-color='%23E07BFF'/></linearGradient></defs><rect width='64' height='64' rx='14' fill='%230F0F19'/><path d='M41.77 11.97 A12.4 12.4 0 1 0 25.07 29.88' fill='none' stroke='url(%23g)' stroke-width='7.6' stroke-linecap='round'/><path d='M22.23 52.03 A12.4 12.4 0 1 0 38.93 34.12' fill='none' stroke='url(%23g)' stroke-width='7.6' stroke-linecap='round'/><circle cx='32' cy='32' r='6.4' fill='${c.replace('#', '%23')}'/></svg>`;
   $('#fav').href = 'data:image/svg+xml,' + svg;
 }
 
+let drawnAt = 0;
 function connect() {
   es && es.close();
   es = new EventSource(`/api/stream?mode=${mode}&top=${topn}`);
@@ -132,8 +137,10 @@ function render(v) {
 
   const push = (k, val) => { ring[k].push(val); if (ring[k].length > 120) ring[k].shift(); };
   const d = s.disks.slice().sort((a,b) => (b.active + b.latency_ms*2) - (a.active + a.latency_ms*2))[0] || {};
-  const commitPct = s.mem.commit / s.mem.commit_limit * 100;
-  push('cpu', s.cpu.util); push('commit', commitPct); push('disk', d.active || 0); push('gpu', s.gpu.util); push('net', s.net.rx_bps + s.net.tx_bps);
+  const used = s.mem.total - s.mem.avail, ramPct = used / s.mem.total * 100;
+  const total = k => s.disks.reduce((t, x) => t + x[k], 0), busiest = Math.max(0, ...s.disks.map(x => x.active));
+  // one point a second at most, so the graphs cover the same time however fast the numbers change
+  if (s.t - drawnAt >= 900) { drawnAt = s.t; push('cpu', s.cpu.util); push('ram', ramPct); push('disk', busiest); push('gpu', s.gpu.util); push('net', s.net.rx_bps + s.net.tx_bps); }
 
   $('#findings').innerHTML = v.findings.map(f => `<div class="finding ${f.level}"><span class="pill" style="background:${f.level==='crit'?'var(--critical)':f.level==='warn'?'var(--strained)':'var(--accent)'};color:#111">${f.level}</span>
     <b>${esc(f.title)}</b><span class="sub">${esc(f.detail)}${f.culprits.length ? ' — ' + f.culprits.map(esc).join(', ') : ''}</span></div>`).join('');
@@ -142,10 +149,11 @@ function render(v) {
      <canvas class="spark" data-k="${key}" data-max="${max||''}"></canvas>${rows.map(([k,val]) => `<div class="kv"><span>${k}</span><span>${val}</span></div>`).join('')}</div>`;
   const vols = s.volumes.map(x => [x.mount + ' free', `${fmtB(x.free)} (${pct(x.free/x.total*100)})`]);
   $('#vitals').innerHTML =
-    card('CPU', pct(s.cpu.util), `${s.cpu.cores} cores · busiest core ${pct(s.cpu.max_core)}`, [['Clock vs base', pct(s.cpu.perf)], ['Run queue', s.cpu.queue.toFixed(0)], ['Processes', s.counts.processes], ['Threads', s.counts.threads]], 'cpu', 100) +
-    card('Memory', pct(commitPct) + ' <span class="sub">committed</span>', `${fmtB(s.mem.commit)} of ${fmtB(s.mem.commit_limit)} limit`, [['RAM available', `${fmtB(s.mem.avail)} of ${fmtB(s.mem.total)}`], ['Paging reads/s', s.mem.page_reads_s.toFixed(0)], ['File cache', fmtB(s.mem.cache)], ['Kernel (paged / non)', `${fmtB(s.mem.kernel_paged)} / ${fmtB(s.mem.kernel_nonpaged)}`]], 'commit', 100) +
-    card('Disk', `${pct(d.active)} <span class="sub">busy</span>`, `${esc(d.name||'')} · ${(d.latency_ms||0).toFixed(1)} ms latency`, [...s.disks.map(x => [`${esc(x.name)} ${x.latency_ms.toFixed(1)} ms`, `R ${fmtB(x.read_bps)}/s · W ${fmtB(x.write_bps)}/s`]), ...vols], 'disk', 100) +
-    card('GPU & network', pct(s.gpu.util) + ` <span class="sub">${esc(s.gpu.engine)}</span>`, `↓ ${fmtB(s.net.rx_bps)}/s · ↑ ${fmtB(s.net.tx_bps)}/s`, [['GPU memory (ded / shared)', `${fmtB(s.gpu.dedicated)} / ${fmtB(s.gpu.shared)}`], ['TCP established', s.net.established], ['TIME_WAIT', s.net.time_wait], ['Listening', s.net.listening], ['Handles', s.counts.handles], ['Power', s.on_ac ? 'AC' : `battery ${s.battery ?? ''}%`]], 'gpu', 100);
+    card('CPU', pct(s.cpu.util), [s.cpu.temp != null && `${one(s.cpu.temp)} °C`, s.cpu.mhz && `${(s.cpu.mhz / 1000).toFixed(1)} GHz`, `${s.cpu.cores} cores`].filter(Boolean).join(' · '), [['Busiest core', pct(s.cpu.max_core)], ['Work waiting', s.cpu.queue.toFixed(0)], ['Processes', s.counts.processes], ['Threads', s.counts.threads], ['Handles', s.counts.handles]], 'cpu', 100) +
+    card('RAM', pct(ramPct), `${fmtB(used)} of ${fmtB(s.mem.total)} in use`, [['Available', fmtB(s.mem.avail)], ['Committed', `${fmtB(s.mem.commit)} of ${fmtB(s.mem.commit_limit)}`], ['Paging reads', `${s.mem.page_reads_s.toFixed(0)}/s`], ['File cache', fmtB(s.mem.cache)], ['Kernel (paged / non)', `${fmtB(s.mem.kernel_paged)} / ${fmtB(s.mem.kernel_nonpaged)}`]], 'ram', 100) +
+    card('Disk', `${pct(busiest)} <span class="sub">active</span>`, `Read ${speed(total('read_bps'))} · Write ${speed(total('write_bps'))}`, [['Response time', `${one(d.latency_ms)} ms`], ...(s.disks.length > 1 ? s.disks.map(x => [esc(x.name), `R ${speed(x.read_bps)} · W ${speed(x.write_bps)}`]) : []), ...(s.drive_temp != null ? [['Temperature', `${one(s.drive_temp)} °C`]] : []), ...vols], 'disk', 100) +
+    card('GPU', pct(s.gpu.util) + ` <span class="sub">${esc(s.gpu.engine)}</span>`, `VRAM ${fmtB(s.gpu.vram)} of ${fmtB(s.gpu.vram_total)}`, [['Dedicated', fmtB(s.gpu.dedicated)], ['Shared with RAM', fmtB(s.gpu.shared)]], 'gpu', 100) +
+    card('Network', `${speed(s.net.rx_bps)} <span class="sub">down</span>`, `Upload ${speed(s.net.tx_bps)}`, [['Open connections', s.net.established], ['Closing (TIME_WAIT)', s.net.time_wait], ['Listening', s.net.listening], ['Power', s.on_ac ? `plugged in${s.battery != null ? ` · ${s.battery}%` : ''}` : `battery ${s.battery ?? ''}%${s.battery_watts ? ` · ${one(s.battery_watts)} W` : ''}`]], 'net');
   document.querySelectorAll('#vitals canvas').forEach(c => spark(c, ring[c.dataset.k], null, +c.dataset.max || null));
 
   renderTops(v.tops);
@@ -191,7 +199,7 @@ function renderBudget(ai) {
 
 async function ask(focus, key, target) {
   const box = target || $('#insightBox');
-  box.innerHTML = `<div class="insight sub">Asking Claude about ${esc(focus)}…</div>`;
+  box.innerHTML = `<div class="insight sub">Asking AI about ${esc(focus)}…</div>`;
   try {
     const r = await fetch('/api/insight', {method:'POST', headers:{'Content-Type':'application/json','X-Sentio':'1'}, body: JSON.stringify({focus, key, mode, source: key ? 'group' : 'manual'})});
     const j = await r.json(); if (j.error) throw new Error(j.error);
@@ -209,20 +217,21 @@ async function openGroup(key, label) {
   const j = await (await fetch(`/api/group?mode=${mode}&key=${encodeURIComponent(key)}`)).json();
   if (j.error) { dr.innerHTML += `<div class="err">${esc(j.error)}</div>`; return; }
   const g = j.group;
-  dr.innerHTML = `<h3 style="display:flex;justify-content:space-between">${esc(g.label)} <span><button id="gAsk">Ask Claude</button> <button onclick="drawer.classList.remove('open')">close</button></span></h3>
-    <div class="sub">${g.count} process${g.count>1?'es':''} · ${g.cpu.toFixed(1)}% CPU · ${fmtB(g.private)} private · ${fmtB(g.io)}/s I/O · ${g.handles} handles · ${g.conns} TCP${g.listen.length ? ' · ports ' + g.listen.join(', ') : ''}</div>
+  dr.innerHTML = `<h3 style="display:flex;justify-content:space-between">${esc(g.label)} <span><button id="gAsk">Ask AI</button> <button onclick="drawer.classList.remove('open')">close</button></span></h3>
+    <div class="sub">${g.count} process${g.count>1?'es':''} · ${g.cpu.toFixed(1)}% CPU · ${fmtB(g.ram)} RAM (${fmtB(g.private)} committed) · ${fmtB(g.io)}/s I/O · ${g.handles} handles · ${g.conns} TCP${g.listen.length ? ' · ports ' + g.listen.join(', ') : ''}</div>
     <div id="gInsight"></div>
-    <div class="row" style="margin:8px 0"><div><div class="sub">CPU, last 10 min</div><canvas class="spark" id="gs1"></canvas></div><div><div class="sub">Memory MB</div><canvas class="spark" id="gs2"></canvas></div><div><div class="sub">I/O KB/s</div><canvas class="spark" id="gs3"></canvas></div></div>
-    <table><tr><th>Process</th><th>PID</th><th class="n">CPU</th><th class="n">Private</th><th class="n">I/O/s</th><th class="n">Handles</th><th>Project · ports · age</th></tr>
+    <div class="row" style="margin:8px 0"><div><div class="sub">CPU, last 10 min</div><canvas class="spark" id="gs1"></canvas></div><div><div class="sub">RAM, MB</div><canvas class="spark" id="gs2"></canvas></div><div><div class="sub">I/O KB/s</div><canvas class="spark" id="gs3"></canvas></div></div>
+    <table><tr><th>Process</th><th>PID</th><th class="n">CPU</th><th class="n">RAM</th><th class="n">I/O/s</th><th class="n">Handles</th><th>Project · ports · age</th></tr>
     ${j.members.map(p => `<tr><td>${esc(p.label)}${p.cmdline ? `<div class="mono">${esc(p.cmdline)}</div>` : ''}${p.cwd ? `<div class="mono">cwd ${esc(p.cwd)}</div>` : ''}</td>
-      <td>${p.pid}</td><td class="n">${p.cpu.toFixed(1)}%</td><td class="n">${fmtB(p.private)}</td><td class="n">${fmtB(p.io_read + p.io_write)}</td><td class="n">${p.handles}</td>
+      <td>${p.pid}</td><td class="n">${p.cpu.toFixed(1)}%</td><td class="n" title="${fmtB(p.private)} committed">${fmtB(p.ram)}</td><td class="n">${fmtB(p.io_read + p.io_write)}</td><td class="n">${p.handles}</td>
       <td>${esc(p.project || '')} ${p.listen.length ? '· :' + p.listen.join(', :') : ''} · ${Math.round((Date.now()/1000 - p.started)/60)} min${p.idle_secs > 600 ? ` · idle ${Math.round(p.idle_secs/60)} min` : ''}</td></tr>`).join('')}</table>`;
   spark($('#gs1'), j.series.cpu); spark($('#gs2'), j.series.memory); spark($('#gs3'), j.series.io);
   $('#gAsk').onclick = () => ask('overall', key, $('#gInsight'));
 }
 
 async function loadPorts() {
-  const ps = await (await fetch('/api/ports')).json();
+  const ps = await fetch('/api/ports').then(r => r.json()).catch(() => null);
+  if (!ps) return; // the service is restarting: the next round fills the list
   $('#ports').innerHTML = ps.length ? `<table><tr><th>Port</th><th>Process</th><th>Project</th><th class="n">Idle</th></tr>${ps.map(p => `<tr><td>${p.port}</td><td>${esc(p.label)} <span class="sub">${p.pid}</span></td><td>${esc(p.project || p.app)}</td><td class="n">${p.idle_min} min</td></tr>`).join('')}</table>` : 'No listening ports.';
 }
 
@@ -248,7 +257,7 @@ async function loadDigest(generate) {
   const el = $('#digest');
   el.querySelector('.err')?.remove();
   const before = el.innerHTML;
-  if (generate) el.insertAdjacentHTML('afterbegin', '<div class="sub">Claude is writing the digest…</div>'); else el.innerHTML = 'loading…';
+  if (generate) el.insertAdjacentHTML('afterbegin', '<div class="sub">AI is writing the digest…</div>'); else el.innerHTML = 'loading…';
   try {
     const r = generate
       ? await fetch('/api/digest', {method:'POST', headers:{'Content-Type':'application/json','X-Sentio':'1'}, body: JSON.stringify({period: digestPeriod})})
@@ -259,11 +268,11 @@ async function loadDigest(generate) {
         ${n.hogs.length ? `<ul>${n.hogs.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
         ${n.incidents.length ? `<div class="sub" style="margin-top:4px">Incidents</div><ul>${n.incidents.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
         ${n.suggestions.length ? `<div style="margin-top:4px">${n.suggestions.map(x => '→ ' + esc(x)).join('<br>')}</div>` : ''}</div>` : '')
-      + `<div style="margin-top:6px">${s.minutes} min recorded${d.from ? ` (${esc(d.from)} → ${esc(d.to)})` : ''} · CPU avg ${pct(s.cpu_avg)} peak ${pct(s.cpu_peak)} · commit avg ${pct(s.commit_avg)} peak ${pct(s.commit_peak)} · disk latency peak ${s.lat_peak.toFixed(0)} ms</div>
+      + `<div style="margin-top:6px">${s.minutes} min recorded${d.from ? ` (${esc(d.from)} → ${esc(d.to)})` : ''} · CPU avg ${pct(s.cpu_avg)} peak ${pct(s.cpu_peak)} ${s.minutes ? ` · RAM peak ${pct(100 - s.avail_min)}` : ''} · committed avg ${pct(s.commit_avg)} peak ${pct(s.commit_peak)} · disk latency peak ${s.lat_peak.toFixed(0)} ms</div>
       <div>${s.cpu_busy_min} min CPU-busy · ${s.mem_pressure_min} min memory pressure · ${s.disk_slow_min} min slow disk</div>
-      <table style="margin-top:6px"><tr><th>App</th><th class="n">CPU core-min</th><th class="n">Peak memory</th><th class="n">I/O</th><th class="n">Peak procs</th></tr>
+      <table style="margin-top:6px"><tr><th>App</th><th class="n">CPU core-min</th><th class="n">Peak RAM</th><th class="n">I/O</th><th class="n">Peak procs</th></tr>
       ${d.apps.slice(0, 8).map(a => `<tr><td>${esc(a.label)}</td><td class="n">${a.core_min.toFixed(1)}</td><td class="n">${fmtB(a.mem_peak)}</td><td class="n">${fmtB(a.io_total)}</td><td class="n">${a.procs_peak}</td></tr>`).join('')}</table>
-      ${d.projects.length ? `<table style="margin-top:6px"><tr><th>Project</th><th class="n">CPU core-min</th><th class="n">Peak memory</th><th class="n">I/O</th></tr>${d.projects.slice(0, 6).map(a => `<tr><td>${esc(a.label)}</td><td class="n">${a.core_min.toFixed(1)}</td><td class="n">${fmtB(a.mem_peak)}</td><td class="n">${fmtB(a.io_total)}</td></tr>`).join('')}</table>` : ''}
+      ${d.projects.length ? `<table style="margin-top:6px"><tr><th>Project</th><th class="n">CPU core-min</th><th class="n">Peak RAM</th><th class="n">I/O</th></tr>${d.projects.slice(0, 6).map(a => `<tr><td>${esc(a.label)}</td><td class="n">${a.core_min.toFixed(1)}</td><td class="n">${fmtB(a.mem_peak)}</td><td class="n">${fmtB(a.io_total)}</td></tr>`).join('')}</table>` : ''}
       ${d.incidents.length ? `<div class="sub" style="margin-top:6px">Incidents</div>${incidentRows(d.incidents)}` : ''}`;
   } catch (e) {
     // A failed write must not throw away the figures already on screen.

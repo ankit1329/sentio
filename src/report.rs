@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use crate::model::{bytes, Res};
+use crate::model::{bytes, short, Res};
 
 pub fn text(v: &Value) -> String {
     let mut o = String::new();
@@ -14,28 +14,34 @@ pub fn text(v: &Value) -> String {
 
     let commit = f(&sys["mem"]["commit"]);
     let limit = f(&sys["mem"]["commit_limit"]).max(1.0);
+    let avail = f(&sys["mem"]["avail"]);
     let disk = sys["disks"].as_array().and_then(|d| {
         d.iter().max_by(|a, b| f(&a["latency_ms"]).total_cmp(&f(&b["latency_ms"])))
     });
     o.push_str(&format!(
-        "cpu {:.0}% (clock {:.0}%, queue {:.0}, {} cores) · commit {} / {} ({:.0}%) · avail {} · paging {:.0}/s\n",
-        f(&sys["cpu"]["util"]),
-        f(&sys["cpu"]["perf"]),
+        "cpu {}% ({:.1} GHz{}, queue {:.0}, {} cores) · ram {}% ({} free) · committed {} of {} ({}%) · paging {:.0}/s\n",
+        short(f(&sys["cpu"]["util"]), 1),
+        f(&sys["cpu"]["mhz"]) / 1000.0,
+        sys["cpu"]["temp"].as_f64().map_or(String::new(), |c| format!(", {c:.1} °C")),
         f(&sys["cpu"]["queue"]),
         sys["cpu"]["cores"],
+        short(100.0 - avail / f(&sys["mem"]["total"]).max(1.0) * 100.0, 1),
+        bytes(avail),
         bytes(commit),
         bytes(limit),
-        commit / limit * 100.0,
-        bytes(f(&sys["mem"]["avail"])),
+        short(commit / limit * 100.0, 1),
         f(&sys["mem"]["page_reads_s"]),
     ));
     if let Some(d) = disk {
         o.push_str(&format!(
-            "disk {} {:.0}% busy {:.0} ms · gpu {:.0}% · net ↓{}/s ↑{}/s · tcp {} (time_wait {})\n",
+            "disk {} {}% active, {} ms, read {}/s, write {}/s · gpu {}%, vram {} · net ↓{}/s ↑{}/s · tcp {} (time_wait {})\n",
             d["name"].as_str().unwrap_or(""),
-            f(&d["active"]),
-            f(&d["latency_ms"]),
-            f(&sys["gpu"]["util"]),
+            short(f(&d["active"]), 1),
+            short(f(&d["latency_ms"]), 1),
+            bytes(f(&d["read_bps"])),
+            bytes(f(&d["write_bps"])),
+            short(f(&sys["gpu"]["util"]), 1),
+            bytes(f(&sys["gpu"]["vram"])),
             bytes(f(&sys["net"]["rx_bps"])),
             bytes(f(&sys["net"]["tx_bps"])),
             sys["net"]["established"],

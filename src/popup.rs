@@ -3,10 +3,11 @@
 //! at all once closed. Every section has one fixed size, so nothing moves under the pointer.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -27,435 +28,33 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::engine::Shared;
 use crate::model::{bytes, Mode};
+use crate::paint::*;
+use crate::stats::{self, Stat, Value as Shown};
 
-const THEMES: &str = include_str!("ui/themes.css");
 const W: f32 = 400.0;
 const PAD: f32 = 16.0;
 const INNER: f32 = W - 2.0 * PAD;
-const PARGB32: i32 = 0x000E_200B;
+/// Where the tiles start, and the gap between sections.
+const TOP: f32 = 82.0;
+const GAP: f32 = 12.0;
+/// One app in the list, and how many show without scrolling when there is room.
+const ROW: f32 = 37.0;
+const ROWS: usize = 5;
+const CARD: f32 = 150.0;
 const T_REFRESH: usize = 1;
 const T_HOVER: usize = 2;
+const T_FRAME: usize = 3;
 const WM_ANSWER: u32 = WM_APP + 1;
+const WM_DATA: u32 = WM_APP + 2;
 
-const CALM: u32 = 0xFF3EE6B0;
-const BUSY: u32 = 0xFFFFD166;
-const STRAINED: u32 = 0xFFFF9F43;
-const CRITICAL: u32 = 0xFFFF4D6D;
-const ICE: u32 = 0xFF6BE4FF;
-const IRIS: u32 = 0xFF8C7BFF;
-const ORCHID: u32 = 0xFFE07BFF;
+/// The popup's window, for `nudge`; 0 without one.
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-fn alpha(color: u32, a: f32) -> u32 {
-    (((a.clamp(0.0, 1.0) * 255.0) as u32) << 24) | (color & 0x00FF_FFFF)
-}
-
-fn state_color(state: &str) -> u32 {
-    match state {
-        "calm" => CALM,
-        "busy" => BUSY,
-        "strained" => STRAINED,
-        "critical" => CRITICAL,
-        _ => 0xFFF5F5FB,
-    }
-}
-
-fn level_color(level: &str) -> u32 {
-    match level {
-        "crit" => CRITICAL,
-        "warn" => STRAINED,
-        _ => IRIS,
-    }
-}
-
-fn load_color(p: f64, busy: f64, strained: f64, critical: f64) -> u32 {
-    if p >= critical {
-        CRITICAL
-    } else if p >= strained {
-        STRAINED
-    } else if p >= busy {
-        BUSY
-    } else {
-        CALM
-    }
-}
-
-// ================================================================== themes
-
-#[derive(Clone, Copy, Default, PartialEq)]
-struct Theme {
-    bg: u32,
-    text: u32,
-    dim: u32,
-    accent: u32,
-    tile: u32,
-    tile_hover: u32,
-    track: u32,
-    rim: u32,
-    rim_top: u32,
-    insight: u32,
-    glow_a: u32,
-    glow_b: u32,
-    sheen: u32,
-    dark: bool,
-}
-
-/// `#RRGGBB` or `rgba(r,g,b,a)` as 0xAARRGGBB.
-fn css_color(v: &str) -> Option<u32> {
-    let v = v.trim();
-    if let Some(hex) = v.strip_prefix('#') {
-        return u32::from_str_radix(hex, 16).ok().map(|c| 0xFF00_0000 | c);
-    }
-    let mut p = v.strip_prefix("rgba(")?.strip_suffix(')')?.split(',').map(str::trim);
-    let mut channel = || p.next()?.parse::<f32>().ok();
-    let (r, g, b, a) = (channel()?, channel()?, channel()?, channel()?);
-    Some(alpha(((r as u32) << 16) | ((g as u32) << 8) | b as u32, a))
-}
-
-/// The same file the dashboard uses, so a theme looks alike in both.
-fn theme(name: &str) -> Theme {
-    let marker = format!("html[data-theme={name}]{{");
-    let start = THEMES.find(&marker).or_else(|| THEMES.find("html[data-theme=night]{"));
-    let block = start.and_then(|i| THEMES[i..].split_once('{')).and_then(|(_, rest)| rest.split_once('}')).map(|x| x.0);
-    let vars: HashMap<&str, &str> = block
-        .unwrap_or("")
-        .split(';')
-        .filter_map(|d| d.trim().split_once(':'))
-        .collect();
-    let c = |k: &str| vars.get(k).and_then(|v| css_color(v)).unwrap_or(0);
-    Theme {
-        bg: c("--bg"),
-        text: c("--text"),
-        dim: c("--dim"),
-        accent: c("--accent"),
-        tile: c("--tile"),
-        tile_hover: c("--tile-hover"),
-        track: c("--track"),
-        rim: c("--rim"),
-        rim_top: c("--rim-top"),
-        insight: c("--insight"),
-        glow_a: c("--glowA"),
-        glow_b: c("--glowB"),
-        sheen: c("--sheen"),
-        dark: vars.get("color-scheme") != Some(&"light"),
-    }
-}
-
-// ================================================================== drawing
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Face {
-    Sans,
-    Semi,
-    Mono,
-    MonoBold,
-    Icons,
-}
-
-const LEFT: u8 = 0;
-const CENTER: u8 = 1;
-const RIGHT: u8 = 2;
-
-#[derive(Clone, Copy)]
-struct R {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-}
-
-impl R {
-    fn new(x: f32, y: f32, w: f32, h: f32) -> R {
-        R { x, y, w, h }
-    }
-    fn has(&self, x: f32, y: f32) -> bool {
-        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
-    }
-}
-
-/// The off-screen bitmap a frame is drawn into, with the fonts made for it.
-struct Canvas {
-    dc: HDC,
-    bitmap: HBITMAP,
-    image: *mut GpBitmap,
-    g: *mut GpGraphics,
-    size: (i32, i32),
-    bits: *mut u32,
-    /// The wash and soft lights for one theme, kept because drawing them costs far more
-    /// than everything on top.
-    backdrop: Option<(Theme, Vec<u32>)>,
-    fonts: HashMap<(Face, u32), (*mut GpFontFamily, *mut GpFont)>,
-}
-
-impl Canvas {
-    fn new(w: i32, h: i32) -> Option<Canvas> {
-        unsafe {
-            let dc = CreateCompatibleDC(null_mut());
-            let mut info: BITMAPINFO = zeroed();
-            info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-            info.bmiHeader.biWidth = w;
-            info.bmiHeader.biHeight = -h; // top-down
-            info.bmiHeader.biPlanes = 1;
-            info.bmiHeader.biBitCount = 32;
-            let mut bits: *mut c_void = null_mut();
-            let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
-            if bitmap.is_null() {
-                DeleteDC(dc);
-                return None;
-            }
-            SelectObject(dc, bitmap as _);
-            let mut image = null_mut();
-            GdipCreateBitmapFromScan0(w, h, w * 4, PARGB32, bits as *const u8, &mut image);
-            let mut g = null_mut();
-            GdipGetImageGraphicsContext(image as *mut GpImage, &mut g);
-            GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-            GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
-            GdipSetTextRenderingHint(g, TextRenderingHintAntiAliasGridFit);
-            Some(Canvas { dc, bitmap, image, g, size: (w, h), bits: bits as *mut u32, backdrop: None, fonts: HashMap::new() })
-        }
-    }
-
-    /// Starts a frame: the backdrop, copied if it was drawn for this theme before.
-    fn background(&mut self, t: Theme, scale: f32, height: f32) {
-        let pixels = self.size.0 as usize * self.size.1 as usize;
-        unsafe {
-            GdipFlush(self.g, FlushIntentionSync);
-            if let Some((_, saved)) = self.backdrop.as_ref().filter(|b| b.0 == t) {
-                std::ptr::copy_nonoverlapping(saved.as_ptr(), self.bits, pixels);
-                GdipScaleWorldTransform(self.g, scale, scale, MatrixOrderPrepend);
-                return;
-            }
-            GdipGraphicsClear(self.g, 0);
-            GdipScaleWorldTransform(self.g, scale, scale, MatrixOrderPrepend);
-        }
-        // a wash of the theme over the acrylic, with two soft lights and a sheen
-        self.fill(R::new(0.0, 0.0, W, height), 0.0, alpha(t.bg, 0.45));
-        self.glow(50.0, 30.0, 190.0, t.glow_a);
-        self.glow(370.0, height - 20.0, 210.0, t.glow_b);
-        self.glow(100.0, -74.0, 260.0, t.sheen);
-        unsafe { GdipFlush(self.g, FlushIntentionSync) };
-        self.backdrop = Some((t, unsafe { std::slice::from_raw_parts(self.bits, pixels) }.to_vec()));
-    }
-
-    fn brush(&self, color: u32, f: impl FnOnce(*mut GpBrush)) {
-        let mut b = null_mut();
-        unsafe {
-            GdipCreateSolidFill(color, &mut b);
-            f(b as *mut GpBrush);
-            GdipDeleteBrush(b as *mut GpBrush);
-        }
-    }
-
-    fn pen(&self, color: u32, width: f32, f: impl FnOnce(*mut GpPen)) {
-        let mut p = null_mut();
-        unsafe {
-            GdipCreatePen1(color, width, UnitWorld, &mut p);
-            GdipSetPenLineCap197819(p, LineCapRound, LineCapRound, 0);
-            GdipSetPenLineJoin(p, LineJoinRound);
-            f(p);
-            GdipDeletePen(p);
-        }
-    }
-
-    fn round_path(&self, r: R, radius: f32, f: impl FnOnce(*mut GpPath)) {
-        let d = (radius * 2.0).min(r.w).min(r.h).max(0.1);
-        let mut path = null_mut();
-        unsafe {
-            GdipCreatePath(FillModeAlternate, &mut path);
-            GdipAddPathArc(path, r.x, r.y, d, d, 180.0, 90.0);
-            GdipAddPathArc(path, r.x + r.w - d, r.y, d, d, 270.0, 90.0);
-            GdipAddPathArc(path, r.x + r.w - d, r.y + r.h - d, d, d, 0.0, 90.0);
-            GdipAddPathArc(path, r.x, r.y + r.h - d, d, d, 90.0, 90.0);
-            GdipClosePathFigure(path);
-            f(path);
-            GdipDeletePath(path);
-        }
-    }
-
-    fn fill(&self, r: R, radius: f32, color: u32) {
-        self.round_path(r, radius, |p| self.brush(color, |b| unsafe { _ = GdipFillPath(self.g, b, p) }));
-    }
-
-    fn stroke(&self, r: R, radius: f32, color: u32, width: f32) {
-        self.round_path(r, radius, |p| self.pen(color, width, |pen| unsafe { _ = GdipDrawPath(self.g, pen, p) }));
-    }
-
-    fn dot(&self, cx: f32, cy: f32, radius: f32, color: u32) {
-        self.brush(color, |b| unsafe { _ = GdipFillEllipse(self.g, b, cx - radius, cy - radius, radius * 2.0, radius * 2.0) });
-    }
-
-    /// A soft light: `color` in the middle fading to nothing at `radius`.
-    fn glow(&self, cx: f32, cy: f32, radius: f32, color: u32) {
-        unsafe {
-            let mut path = null_mut();
-            GdipCreatePath(FillModeAlternate, &mut path);
-            GdipAddPathEllipse(path, cx - radius, cy - radius, radius * 2.0, radius * 2.0);
-            let mut brush = null_mut();
-            GdipCreatePathGradientFromPath(path, &mut brush);
-            GdipSetPathGradientCenterColor(brush, color);
-            let (edge, mut n) = (color & 0x00FF_FFFF, 1);
-            GdipSetPathGradientSurroundColorsWithCount(brush, &edge, &mut n);
-            GdipSetPathGradientFocusScales(brush, 0.3, 0.3);
-            GdipFillPath(self.g, brush as *mut GpBrush, path);
-            GdipDeleteBrush(brush as *mut GpBrush);
-            GdipDeletePath(path);
-        }
-    }
-
-    fn font(&mut self, face: Face, px: f32) -> *mut GpFont {
-        let key = (face, (px * 10.0) as u32);
-        if let Some(&(_, f)) = self.fonts.get(&key) {
-            return f;
-        }
-        let names: &[&str] = match face {
-            Face::Sans => &["Segoe UI"],
-            Face::Semi => &["Segoe UI Semibold", "Segoe UI"],
-            Face::Mono | Face::MonoBold => &["Cascadia Mono", "Consolas"],
-            Face::Icons => &["Segoe Fluent Icons", "Segoe MDL2 Assets"],
-        };
-        let style = if face == Face::MonoBold { FontStyleBold } else { 0 };
-        let mut family = null_mut();
-        let mut font = null_mut();
-        unsafe {
-            for name in names {
-                if GdipCreateFontFamilyFromName(wide(name).as_ptr(), null_mut(), &mut family) == 0 {
-                    break;
-                }
-            }
-            GdipCreateFont(family, px, style, UnitPixel, &mut font);
-        }
-        self.fonts.insert(key, (family, font));
-        font
-    }
-
-    fn format(&self, wrap: bool, align: u8, f: impl FnOnce(*const GpStringFormat)) {
-        unsafe {
-            let mut base = null_mut();
-            GdipStringFormatGetGenericTypographic(&mut base);
-            let mut format = null_mut();
-            GdipCloneStringFormat(base, &mut format);
-            let flags = StringFormatFlagsLineLimit | StringFormatFlagsMeasureTrailingSpaces | if wrap { 0 } else { StringFormatFlagsNoWrap };
-            GdipSetStringFormatFlags(format, flags);
-            GdipSetStringFormatTrimming(format, if wrap { StringTrimmingEllipsisWord } else { StringTrimmingEllipsisCharacter });
-            GdipSetStringFormatAlign(format, align as i32);
-            f(format);
-            GdipDeleteStringFormat(format);
-        }
-    }
-
-    /// (width, height) `s` takes when wrapped to `max` (or on one line).
-    fn measure(&mut self, s: &str, face: Face, px: f32, max: f32, wrap: bool) -> (f32, f32) {
-        let font = self.font(face, px);
-        let text = wide(s);
-        let layout = RectF { X: 0.0, Y: 0.0, Width: max, Height: 2000.0 };
-        let mut out: RectF = unsafe { zeroed() };
-        let g = self.g;
-        self.format(wrap, LEFT, |f| unsafe {
-            _ = GdipMeasureString(g, text.as_ptr(), -1, font, &layout, f, &mut out, null_mut(), null_mut());
-        });
-        (out.Width, out.Height)
-    }
-
-    /// Text that ends in "…" when it does not fit `r`.
-    #[allow(clippy::too_many_arguments)]
-    fn text(&mut self, s: &str, face: Face, px: f32, color: u32, r: R, wrap: bool, align: u8) {
-        let font = self.font(face, px);
-        let text = wide(s);
-        let layout = RectF { X: r.x, Y: r.y, Width: r.w, Height: r.h };
-        let g = self.g;
-        self.format(wrap, align, |f| {
-            self.brush(color, |b| unsafe { _ = GdipDrawString(g, text.as_ptr(), -1, font, &layout, f, b) });
-        });
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn line_text(&mut self, s: &str, face: Face, px: f32, color: u32, x: f32, y: f32, w: f32) {
-        self.text(s, face, px, color, R::new(x, y, w, px * 1.6), false, LEFT);
-    }
-
-    fn clip(&self, r: Option<R>) {
-        unsafe {
-            match r {
-                Some(r) => _ = GdipSetClipRect(self.g, r.x, r.y, r.w, r.h, CombineModeReplace),
-                None => _ = GdipResetClip(self.g),
-            }
-        }
-    }
-
-    /// The logo: two arcs forming an S around a core in the state's colour.
-    fn mark(&self, x: f32, y: f32, size: f32, core: u32) {
-        let s = size / 512.0;
-        let at = |px: f32, py: f32| PointF { X: x + px * s, Y: y + py * s };
-        unsafe {
-            let mut brush = null_mut();
-            GdipCreateLineBrush(&at(173.0, 48.0), &at(339.0, 464.0), ICE, ORCHID, WrapModeTileFlipXY, &mut brush);
-            let (colors, stops) = ([ICE, IRIS, ORCHID], [0.0f32, 0.52, 1.0]);
-            GdipSetLinePresetBlend(brush, colors.as_ptr(), stops.as_ptr(), 3);
-            let mut pen = null_mut();
-            GdipCreatePen2(brush as *mut GpBrush, 58.0 * s, UnitWorld, &mut pen);
-            GdipSetPenLineCap197819(pen, LineCapRound, LineCapRound, 0);
-            let d = 208.0 * s;
-            GdipDrawArc(self.g, pen, x + 152.0 * s, y + 48.0 * s, d, d, -38.0, -198.0);
-            GdipDrawArc(self.g, pen, x + 152.0 * s, y + 256.0 * s, d, d, 142.0, -198.0);
-            GdipDeletePen(pen);
-            GdipDeleteBrush(brush as *mut GpBrush);
-        }
-        self.dot(x + 256.0 * s, y + 256.0 * s, 40.0 * s, core);
-    }
-
-    /// A small history graph of values 0..100.
-    fn spark(&self, values: &VecDeque<f32>, r: R, color: u32) {
-        if values.len() < 2 {
-            return;
-        }
-        let n = values.len() - 1;
-        let mut pts: Vec<PointF> = values
-            .iter()
-            .enumerate()
-            .map(|(i, v)| PointF { X: r.x + i as f32 / n as f32 * r.w, Y: r.y + r.h - (v / 100.0).clamp(0.0, 1.0) * (r.h - 2.0) - 1.0 })
-            .collect();
-        self.pen(color, 1.4, |pen| unsafe { _ = GdipDrawLines(self.g, pen, pts.as_ptr(), pts.len() as i32) });
-        pts.push(PointF { X: r.x + r.w, Y: r.y + r.h });
-        pts.push(PointF { X: r.x, Y: r.y + r.h });
-        unsafe {
-            let mut brush = null_mut();
-            let (top, bottom) = (PointF { X: r.x, Y: r.y - 1.0 }, PointF { X: r.x, Y: r.y + r.h + 1.0 });
-            GdipCreateLineBrush(&top, &bottom, alpha(color, 0.33), alpha(color, 0.0), WrapModeTileFlipXY, &mut brush);
-            GdipFillPolygon(self.g, brush as *mut GpBrush, pts.as_ptr(), pts.len() as i32, FillModeAlternate);
-            GdipDeleteBrush(brush as *mut GpBrush);
-        }
-    }
-
-    /// The four-pointed star on the Ask button.
-    fn star(&self, cx: f32, cy: f32, radius: f32, color: u32) {
-        let pts: Vec<PointF> = (0..8)
-            .map(|i| {
-                let a = i as f32 * std::f32::consts::FRAC_PI_4;
-                let r = if i % 2 == 0 { radius } else { radius * 0.3 };
-                PointF { X: cx + r * a.sin(), Y: cy - r * a.cos() }
-            })
-            .collect();
-        self.pen(color, 1.3, |pen| unsafe {
-            _ = GdipDrawLines(self.g, pen, [&pts[..], &pts[..1]].concat().as_ptr(), 9);
-        });
-    }
-}
-
-impl Drop for Canvas {
-    fn drop(&mut self) {
-        unsafe {
-            for (family, font) in self.fonts.values() {
-                GdipDeleteFont(*font);
-                GdipDeleteFontFamily(*family);
-            }
-            GdipDeleteGraphics(self.g);
-            GdipDisposeImage(self.image as *mut GpImage);
-            DeleteDC(self.dc);
-            DeleteObject(self.bitmap as _);
-        }
+/// New data is in. Called from the sampling thread.
+pub fn nudge() {
+    let hwnd = WINDOW.load(Ordering::Relaxed);
+    if hwnd != 0 {
+        unsafe { PostMessageW(hwnd as HWND, WM_DATA, 0, 0) };
     }
 }
 
@@ -470,6 +69,8 @@ enum Hit {
     Tile(&'static str),
     More(&'static str),
     Row(String),
+    /// Scrolls the AI's text on.
+    ReadOn,
     Ask,
 }
 
@@ -478,12 +79,34 @@ enum Card {
     Default,
     NoCredentials,
     Looking(String),
-    Insight { who: String, headline: String, points: Vec<String>, actions: Vec<String> },
+    Insight { auto: bool, at: u64, severity: String, headline: String, points: Vec<String>, actions: Vec<String> },
     Error(String),
 }
 
-/// What a worker thread brought back from Claude, and for which question.
+/// What a worker thread brought back from the AI, and for which question.
 static ANSWER: Mutex<Option<(u64, Result<Value, String>)>> = Mutex::new(None);
+
+/// A run of text in the AI's card, placed once and drawn every frame.
+struct Run {
+    /// Empty for a bullet.
+    text: String,
+    x: f32,
+    y: f32,
+    face: Face,
+    px: f32,
+    ink: Ink,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ink {
+    /// What should be noticed: headlines and figures.
+    Strong,
+    Body,
+    Accent,
+}
+
+/// The card's text as laid out: what it was made from, its runs and its height.
+type Laid = (Vec<(String, u8)>, String, Vec<Run>, f32);
 
 struct Ui {
     hwnd: HWND,
@@ -497,7 +120,14 @@ struct Ui {
     tab: Option<&'static str>,
     seq: u64,
     view: Value,
-    rings: [VecDeque<f32>; 4],
+    /// The chosen tiles, what each reads and the small print under it.
+    stats: Vec<&'static Stat>,
+    values: Vec<(Shown, [String; 2])>,
+    /// The tile clicked last, when several belong to one list.
+    picked: &'static str,
+    /// Height of the app list, settled as the popup opens.
+    list_h: f32,
+    laid: Option<Laid>,
     hits: Vec<(R, Hit)>,
     hover: Option<Hit>,
     focus: Option<usize>,
@@ -515,6 +145,84 @@ struct Ui {
     list_max: f32,
     card_max: f32,
     page_max: f32,
+    /// Opened by resting on the widget: closes when the pointer leaves both, until the
+    /// popup itself is clicked. Holds the widget and when the pointer was last on either.
+    hover_from: Option<(HWND, Instant)>,
+    hover_close: Duration,
+    /// Alerts and rows open the dashboard. When not, they are not clickable at all.
+    links: bool,
+    /// Which alert is shown when they can't be opened: a click goes to the next.
+    finding: usize,
+    motion: Motion,
+    /// Settings being tried out, for a picture of the popup.
+    trial: Option<crate::config::UiConfig>,
+    clock: Clock,
+    /// Milliseconds between frames while something moves.
+    pace: u32,
+    /// Only gauges are moving, so a frame needs to draw nothing else.
+    gliding: bool,
+    gauges: Vec<Gauge>,
+    /// How lit each thing under the pointer is, or still is after it left.
+    heat: Vec<(Hit, f32)>,
+    /// Shown widths of the tile meters and list bars; they follow the real values.
+    meters: Vec<f32>,
+    bars: HashMap<String, f32>,
+    /// The tile outline and the grouping highlight's left edge, sliding to the chosen one.
+    tab_at: Option<R>,
+    mode_x: f32,
+    /// 0..1 while new list or card text comes in.
+    list_in: f32,
+    card_in: f32,
+    /// Scroll positions on screen, on their way to `list_scroll` and `card_scroll`.
+    list_shown: f32,
+    card_shown: f32,
+}
+
+/// A gauge on screen, with what lies under its bar: it can move without drawing the rest again.
+struct Gauge {
+    track: R,
+    clip: Option<R>,
+    color: u32,
+    of: Of,
+    at: (i32, i32, i32, i32),
+    under: Vec<u32>,
+}
+
+enum Of {
+    Tile(usize),
+    Row(String),
+}
+
+/// Where the popup opens.
+#[derive(Clone, Copy)]
+pub enum Anchor {
+    /// Bottom right of the main screen.
+    Corner,
+    /// Above the tray icon: its centre and its top.
+    Tray(f64, f64),
+    /// Next to the widget, wherever there is room.
+    Beside(RECT, Side),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Side {
+    Auto,
+    Above,
+    Below,
+    Left,
+    Right,
+}
+
+impl Side {
+    pub fn parse(s: &str) -> Side {
+        match s {
+            "above" => Side::Above,
+            "below" => Side::Below,
+            "left" => Side::Left,
+            "right" => Side::Right,
+            _ => Side::Auto,
+        }
+    }
 }
 
 thread_local! {
@@ -538,53 +246,139 @@ fn strings(v: &Value) -> Vec<String> {
     v.as_array().map(|a| a.iter().map(|x| txt(x).to_string()).collect()).unwrap_or_default()
 }
 
-/// The disk doing worst: busy time and latency together.
-fn worst_disk(system: &Value) -> (f64, f64) {
-    system["disks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|d| (num(&d["active"]), num(&d["latency_ms"])))
-        .max_by(|a, b| (a.0 + a.1 * 2.0).total_cmp(&(b.0 + b.1 * 2.0)))
-        .unwrap_or((0.0, 0.0))
+/// Left edge of a grouping button.
+fn mode_left(i: usize) -> f32 {
+    PAD + 3.0 + i as f32 * ((INNER - 10.0) / 3.0 + 2.0)
+}
+
+/// Places `n` tiles: up to four share one tall row, then the rows get lower as they grow in
+/// number, and each row is filled edge to edge. Returns the height too.
+fn tile_places(n: usize) -> (Vec<R>, f32) {
+    let rows = n.div_ceil(4).max(1);
+    let (h, gap) = match rows {
+        1 => (84.0, 8.0),
+        2 => (54.0, 8.0),
+        _ => (39.0, 5.0),
+    };
+    let mut out = Vec::with_capacity(n);
+    for row in 0..rows {
+        // the first rows take one more when they don't come out even
+        let across = n / rows + usize::from(row < n % rows);
+        let w = (INNER - gap * (across.max(1) - 1) as f32) / across.max(1) as f32;
+        out.extend((0..across).map(|i| R::new(PAD + i as f32 * (w + gap), TOP + row as f32 * (h + gap), w, h)));
+    }
+    (out, rows as f32 * (h + gap) - gap)
+}
+
+/// How many rows of apps fit when everything else takes `rest`: at most five, at least three.
+fn list_height(rest: f32, room: f32) -> f32 {
+    let rows = (((room - rest + 2.0) / ROW) as usize).clamp(3, ROWS);
+    rows as f32 * ROW - 2.0
+}
+
+/// "just now", "4 min ago", "2 h ago".
+fn ago(at: u64) -> String {
+    match (crate::model::now_ms() / 1000).saturating_sub(at) / 60 {
+        0 => "just now".into(),
+        m if m < 60 => format!("{m} min ago"),
+        m => format!("{} h ago", m / 60),
+    }
 }
 
 impl Ui {
+    fn new(hwnd: HWND, shared: &Arc<Shared>, scale: f32) -> Ui {
+        let cfg = shared.cfg();
+        Ui {
+            hwnd,
+            shared: shared.clone(),
+            canvas: None,
+            scale,
+            size: (1, 1),
+            theme_name: String::new(),
+            theme: theme("night"),
+            mode: Mode::parse(&cfg.ui.default_mode),
+            tab: None,
+            seq: shared.current().seq,
+            view: Value::Null,
+            stats: Vec::new(),
+            values: Vec::new(),
+            picked: "",
+            list_h: 0.0,
+            laid: None,
+            hits: Vec::new(),
+            hover: None,
+            focus: None,
+            pointer: None,
+            card: Card::Default,
+            manual: false,
+            asked: String::new(),
+            ticket: 0,
+            list_scroll: 0.0,
+            card_scroll: 0.0,
+            page_scroll: 0.0,
+            list_at: R::new(0.0, 0.0, 0.0, 0.0),
+            card_at: R::new(0.0, 0.0, 0.0, 0.0),
+            list_max: 0.0,
+            card_max: 0.0,
+            page_max: 0.0,
+            hover_from: None,
+            hover_close: Duration::from_millis(cfg.widget.hover_close_ms),
+            links: cfg.ui.click_opens_dashboard,
+            finding: 0,
+            motion: Motion::Off,
+            trial: None,
+            clock: Clock::new(),
+            pace: 10,
+            gliding: false,
+            gauges: Vec::new(),
+            heat: Vec::new(),
+            // Meters and bars rise from nothing as it opens; everything else is there at once.
+            meters: Vec::new(),
+            bars: HashMap::new(),
+            tab_at: None,
+            mode_x: 0.0,
+            list_in: 1.0,
+            card_in: 1.0,
+            list_shown: 0.0,
+            card_shown: 0.0,
+        }
+    }
+
     fn ai_on(&self) -> bool {
         self.view["ai"]["enabled"].as_bool().unwrap_or(false)
     }
 
+    /// Everything but the app list, from top to bottom.
+    fn rest_height(&self) -> f32 {
+        let below = if self.ai_on() { GAP + CARD + GAP + 38.0 } else { 0.0 };
+        self.under_tiles() + 142.0 + below + 43.0
+    }
+
     fn content_height(&self) -> f32 {
-        if self.ai_on() { 742.0 } else { 544.0 }
+        self.rest_height() + self.list_h
+    }
+
+    /// Where the alert line starts.
+    fn under_tiles(&self) -> f32 {
+        TOP + tile_places(self.stats.len()).1 + GAP
     }
 
     fn refresh(&mut self) {
-        let n = self.shared.cfg().top_n;
-        self.view = self.shared.view(self.mode, n);
-        let ui = &self.view["ui"];
-        if txt(&ui["theme"]) != self.theme_name {
-            self.theme_name = txt(&ui["theme"]).to_string();
+        let cfg = self.shared.cfg();
+        self.view = self.shared.view(self.mode, cfg.top_n);
+        let set = self.trial.as_ref().unwrap_or(&cfg.ui);
+        self.links = set.click_opens_dashboard;
+        self.motion = if self.trial.is_some() { Motion::Off } else { Motion::from(&set.motion) };
+        let snap = self.shared.current();
+        let top = snap.apps.iter().max_by(|a, b| a.cpu.total_cmp(&b.cpu)).map(|g| g.label.as_str());
+        self.stats = set.popup_stats.iter().filter_map(|id| stats::find(id)).collect();
+        self.values = self.stats.iter().map(|s| (stats::value(s.id, &snap.system, top, set.decimals), stats::detail(s.id, &snap.system))).collect();
+        if set.theme != self.theme_name {
+            self.theme_name = set.theme.clone();
             self.theme = theme(&self.theme_name);
             let dark: i32 = self.theme.dark.into();
             set_attribute(self.hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark);
-        }
-    }
-
-    /// One point on each tile's graph.
-    fn record(&mut self) {
-        let s = &self.view["system"];
-        let (active, latency) = worst_disk(s);
-        let values = [
-            num(&s["cpu"]["util"]),
-            num(&s["mem"]["commit"]) / num(&s["mem"]["commit_limit"]).max(1.0) * 100.0,
-            active.max((latency * 2.0).min(100.0)),
-            num(&s["gpu"]["util"]),
-        ];
-        for (ring, v) in self.rings.iter_mut().zip(values) {
-            ring.push_back(v as f32);
-            if ring.len() > 60 {
-                ring.pop_front();
-            }
+            set_attribute(self.hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &if self.theme.round < 0.3 { DWMWCP_DONOTROUND } else { DWMWCP_ROUND });
         }
     }
 
@@ -598,58 +392,183 @@ impl Ui {
         })
     }
 
-    /// Network and Paging have no tile; their button shows only when there is something in it.
+    /// The tile outlined for the list on show, if it has one.
+    fn tab_tile(&self) -> Option<usize> {
+        let tab = self.tab();
+        let own = |s: &&&'static Stat| s.res == tab;
+        self.stats.iter().position(|s| own(&s) && s.id == self.picked).or_else(|| self.stats.iter().position(|s| own(&s)))
+    }
+
+    /// Lists without a tile get a button beside the list's title: always for the main four,
+    /// for Paging and Network only when there is something in them.
     fn busy_enough(&self, res: &str) -> bool {
         num(&self.view["tops"][res][0]["value"]) >= if res == "net" { 10.0 } else { 20.0 }
     }
 
-    fn add_hit(&mut self, r: R, hit: Hit) -> bool {
-        let hot = self.hover.as_ref() == Some(&hit);
+    /// Makes `r` clickable and says how lit it is, 0..1.
+    fn add_hit(&mut self, r: R, hit: Hit) -> f32 {
+        let lit = self.heat.iter().find(|h| h.0 == hit).map_or(0.0, |h| h.1);
         self.hits.push((r, hit));
-        hot
+        lit
+    }
+
+    /// Moves everything that is on its way somewhere by one frame.
+    fn animate(&mut self) {
+        self.clock.tick();
+        let answers = self.motion >= Motion::Reduced;
+        if let Some(h) = &self.hover
+            && !self.heat.iter().any(|x| x.0 == *h)
+        {
+            self.heat.push((h.clone(), 0.0));
+        }
+        for (hit, lit) in &mut self.heat {
+            let to = if self.hover.as_ref() == Some(hit) { 1.0 } else { 0.0 };
+            self.clock.ease(lit, to, 0.045, 0.02, answers);
+        }
+        self.heat.retain(|h| h.1 > 0.0);
+
+        self.tab_at = self.tab_tile().and_then(|i| tile_places(self.stats.len()).0.get(i).copied()).map(|to| {
+            let mut at = self.tab_at.unwrap_or(to);
+            for (v, to) in [(&mut at.x, to.x), (&mut at.y, to.y), (&mut at.w, to.w), (&mut at.h, to.h)] {
+                self.clock.ease(v, to, 0.05, 0.4, answers);
+            }
+            at
+        });
+        self.clock.ease(&mut self.mode_x, mode_left(self.mode as usize), 0.05, 0.4, answers);
+        self.clock.ease(&mut self.list_in, 1.0, 0.06, 0.02, answers);
+        self.clock.ease(&mut self.card_in, 1.0, 0.09, 0.02, answers);
+        self.clock.ease(&mut self.list_shown, self.list_scroll, 0.05, 0.5, answers);
+        self.clock.ease(&mut self.card_shown, self.card_scroll, 0.05, 0.5, answers);
+        let others = self.clock.moving;
+        self.pace = if others { 10 } else { 20 };
+        self.ease_gauges();
+        self.gliding = self.clock.moving && !others;
+    }
+
+    fn ease_gauges(&mut self) {
+        // Numbers that change several times a second are motion enough.
+        let glides = self.motion == Motion::Full && num(&self.view["me"]["sample_ms"]) >= 500.0;
+        self.meters.resize(self.values.len(), 0.0);
+        for (shown, (value, _)) in self.meters.iter_mut().zip(&self.values) {
+            self.clock.ease(shown, value.level.unwrap_or(0.0).clamp(0.0, 100.0), 0.07, 1.0, glides);
+        }
+        let mut bars = HashMap::new();
+        for it in self.view["tops"][self.tab()].as_array().into_iter().flatten() {
+            let key = txt(&it["key"]);
+            let mut shown = self.bars.get(key).copied().unwrap_or(0.0);
+            self.clock.ease(&mut shown, num(&it["share"]).clamp(0.02, 1.0) as f32, 0.07, 0.006, glides);
+            bars.insert(key.to_string(), shown);
+        }
+        self.bars = bars;
+    }
+
+    fn draw_bar(&self, c: &Canvas, track: R, color: u32, of: &Of) {
+        let share = match of {
+            Of::Tile(i) => self.meters.get(*i).copied().unwrap_or(0.0).clamp(2.0, 100.0) / 100.0,
+            Of::Row(key) => self.bars.get(key).copied().unwrap_or(0.0).max(0.01),
+        };
+        c.fill(R::new(track.x, track.y, track.w * share, track.h), track.h / 2.0, color);
+    }
+
+    /// Draws a gauge and remembers it for `glide`. Nothing may be drawn over it afterwards.
+    fn gauge(&mut self, c: &Canvas, track: R, clip: Option<R>, color: u32, of: Of) {
+        c.fill(track, track.h / 2.0, self.theme.track);
+        let (s, top) = (self.scale, track.y - self.page_scroll);
+        let (x0, x1) = (((track.x * s).floor() as i32).clamp(0, c.size.0), (((track.x + track.w) * s).ceil() as i32).clamp(0, c.size.0));
+        let (y0, y1) = (((top * s).floor() as i32).clamp(0, c.size.1), (((top + track.h) * s).ceil() as i32).clamp(0, c.size.1));
+        let at = (x0, y0, x1 - x0, y1 - y0);
+        let under = c.lift(at);
+        self.draw_bar(c, track, color, &of);
+        self.gauges.push(Gauge { track, clip, color, of, at, under });
+    }
+
+    /// One frame in which only the gauges move: a small part of the cost of a whole one, and
+    /// it happens after every reading.
+    fn glide(&mut self) {
+        let Some(c) = self.canvas.take() else { return };
+        self.clock.tick();
+        self.ease_gauges();
+        unsafe {
+            GdipResetWorldTransform(c.g);
+            GdipScaleWorldTransform(c.g, self.scale, self.scale, MatrixOrderPrepend);
+            GdipTranslateWorldTransform(c.g, 0.0, -self.page_scroll, MatrixOrderPrepend);
+        }
+        for g in &self.gauges {
+            c.put_back(g.at, &g.under);
+            c.clip(g.clip);
+            self.draw_bar(&c, g.track, g.color, &g.of);
+        }
+        c.clip(None);
+        unsafe {
+            GdipFlush(c.g, FlushIntentionSync);
+            let hdc = GetDC(self.hwnd);
+            for Gauge { at: (x, y, w, h), .. } in &self.gauges {
+                BitBlt(hdc, *x, *y, *w, *h, c.dc, *x, *y, SRCCOPY);
+            }
+            ReleaseDC(self.hwnd, hdc);
+            if !self.clock.moving {
+                self.gliding = false;
+                KillTimer(self.hwnd, T_FRAME);
+            }
+        }
+        self.canvas = Some(c);
+    }
+
+    /// A different list: its rows slide in and its bars grow.
+    fn new_list(&mut self) {
+        (self.list_scroll, self.list_shown, self.list_in) = (0.0, 0.0, 0.0);
+        self.bars.clear();
     }
 
     // ------------------------------------------------------------ one frame
 
     fn draw(&mut self, c: &mut Canvas) {
+        self.animate();
         let t = self.theme;
         let height = self.size.1 as f32 / self.scale;
         self.page_max = (self.content_height() - height).max(0.0);
         self.page_scroll = self.page_scroll.min(self.page_max);
         self.hits.clear();
+        self.gauges.clear();
         unsafe {
             GdipResetWorldTransform(c.g);
             c.clip(None);
         }
-        c.background(t, self.scale, height);
+        c.dress(&t);
+        c.background(t, self.scale, |c| {
+            // a wash of the theme over the acrylic, with two soft lights and a sheen
+            c.fill(R::new(0.0, 0.0, W, height), 0.0, alpha(t.bg, t.wash));
+            c.glow(50.0, 30.0, 190.0, t.glow_a);
+            c.glow(370.0, height - 20.0, 210.0, t.glow_b);
+            c.glow(100.0, -74.0, 260.0, t.sheen);
+        });
         unsafe { GdipTranslateWorldTransform(c.g, 0.0, -self.page_scroll, MatrixOrderPrepend) };
 
         self.draw_header(c);
         self.draw_tiles(c);
-        self.draw_finding(c, R::new(PAD, 176.0, INNER, 52.0));
-        self.draw_modes(c, 240.0);
-        self.draw_list(c);
-        let mut y = 513.0;
+        let mut y = self.under_tiles();
+        self.draw_finding(c, R::new(PAD, y, INNER, 52.0));
+        self.draw_modes(c, y + 64.0);
+        self.draw_list(c, y + 114.0);
+        y += 142.0 + self.list_h + GAP;
         if self.ai_on() {
-            self.draw_card(c, R::new(PAD, y, INNER, 136.0));
-            y += 148.0;
+            self.draw_card(c, R::new(PAD, y, INNER, CARD));
+            y += CARD + GAP;
             let r = R::new(PAD, y, INNER, 38.0);
             let hot = self.add_hit(r, Hit::Ask);
             c.fill(r, 12.0, t.insight);
-            if hot {
-                c.fill(r, 12.0, t.insight);
-            }
-            c.stroke(r, 12.0, alpha(IRIS, if hot { 0.8 } else { 0.45 }), 1.0);
-            let label = "Ask Claude what matters";
+            c.fill(r, 12.0, fade(t.insight, hot));
+            c.stroke(r, 12.0, alpha(t.accent, 0.45 + 0.35 * hot), 1.0);
+            let label = "Ask AI what matters";
             let (w, _) = c.measure(label, Face::Semi, 13.0, INNER, false);
             let x = PAD + (INNER - w - 22.0) / 2.0;
-            c.star(x + 7.0, y + 19.0, 7.0, t.text);
+            c.star(x + 7.0, y + 19.0, 7.0 + hot, t.text);
             c.line_text(label, Face::Semi, 13.0, t.text, x + 22.0, y + 10.0, w + 8.0);
             y += 50.0;
         }
         // footer
         let me = &self.view["me"];
-        c.dot(PAD + 5.0, y + 8.0, 3.0, CALM);
+        c.dot(PAD + 5.0, y + 8.0, 3.0, t.calm);
         let foot = format!("Sentio {:.1}% · {} · {} processes", num(&me["cpu"]), bytes(num(&me["private"])), num(&self.view["processes"]));
         c.line_text(&foot, Face::Mono, 11.0, t.dim, PAD + 14.0, y + 1.0, 270.0);
         c.text(txt(&self.view["ui"]["hotkey"]), Face::Mono, 11.0, t.dim, R::new(PAD + 200.0, y + 1.0, INNER - 202.0, 17.0), false, RIGHT);
@@ -660,7 +579,7 @@ impl Ui {
         }
         unsafe { GdipTranslateWorldTransform(c.g, 0.0, self.page_scroll, MatrixOrderPrepend) };
         c.clip(None);
-        c.stroke(R::new(0.5, 0.5, W - 1.0, height - 1.0), 8.0, t.rim, 1.0);
+        c.stroke_exactly(R::new(0.5, 0.5, W - 1.0, height - 1.0), if t.round < 0.3 { 0.0 } else { 8.0 }, t.rim, 1.0);
         c.fill(R::new(8.0, 0.5, W - 16.0, 1.0), 0.0, t.rim_top);
     }
 
@@ -668,27 +587,30 @@ impl Ui {
         let t = self.theme;
         let h = self.view["headline"].clone();
         let state = txt(&h["state"]);
-        c.mark(PAD, 20.0, 46.0, state_color(state));
+        c.mark(PAD, 20.0, 46.0, t.state(state));
         let text = match txt(&h["text"]) {
             "" => "Sensing…",
             s => s,
         };
-        let (x, w) = (74.0, 222.0);
+        let (x, w) = (74.0, if self.links { 222.0 } else { 268.0 });
         let (_, th) = c.measure(text, Face::Semi, 15.0, w, true);
         let th = th.min(40.0);
         let top = PAD + (54.0 - 13.0 - th) / 2.0;
-        c.line_text(&state.to_uppercase(), Face::MonoBold, 11.0, state_color(state), x, top, w);
+        c.line_text(&state.to_uppercase(), Face::MonoBold, 11.0, t.state(state), x, top, w);
         c.text(text, Face::Semi, 15.0, t.text, R::new(x, top + 13.0, w, 41.0), true, LEFT);
 
         for (bx, hit) in [(304.0, Hit::Dashboard), (350.0, Hit::Settings)] {
+            if hit == Hit::Dashboard && !self.links {
+                continue;
+            }
             let r = R::new(bx, 26.0, 34.0, 34.0);
             let gear = hit == Hit::Settings;
             let hot = self.add_hit(r, hit);
-            if hot {
-                c.fill(r, 10.0, t.tile_hover);
-                c.stroke(r, 10.0, t.rim, 1.0);
+            if hot > 0.0 {
+                c.fill(r, 10.0, fade(t.tile_hover, hot));
+                c.stroke(r, 10.0, fade(t.rim, hot), 1.0);
             }
-            let color = if hot { t.text } else { t.dim };
+            let color = mix(t.dim, t.text, hot);
             if gear {
                 c.text("\u{E713}", Face::Icons, 16.0, color, R::new(r.x, r.y + 9.0, r.w, 20.0), false, CENTER);
             } else {
@@ -702,58 +624,65 @@ impl Ui {
 
     fn draw_tiles(&mut self, c: &mut Canvas) {
         let t = self.theme;
-        let s = self.view["system"].clone();
-        let cpu = num(&s["cpu"]["util"]);
-        let commit = num(&s["mem"]["commit"]) / num(&s["mem"]["commit_limit"]).max(1.0) * 100.0;
-        let (active, latency) = worst_disk(&s);
-        let gpu = num(&s["gpu"]["util"]);
-        let tiles = [
-            ("CPU", "cpu", format!("{cpu:.0}"), "%", cpu, load_color(cpu, 50.0, 75.0, 95.0)),
-            ("Memory", "memory", format!("{commit:.0}"), "%", commit, load_color(commit, 70.0, 85.0, 95.0)),
-            (
-                "Disk",
-                "io",
-                if latency < 10.0 { format!("{latency:.1}") } else { format!("{latency:.0}") },
-                "ms",
-                active.max((latency * 2.0).min(100.0)),
-                load_color(active.max(latency * 2.0), 50.0, 75.0, 95.0),
-            ),
-            ("GPU", "gpu", format!("{gpu:.0}"), "%", gpu, load_color(gpu, 60.0, 85.0, 97.0)),
-        ];
-        let tab = self.tab();
-        for (i, (label, res, value, unit, pct, color)) in tiles.into_iter().enumerate() {
-            let r = R::new(PAD + i as f32 * 94.0, 82.0, 86.0, 82.0);
-            let hot = self.add_hit(r, Hit::Tile(res));
-            c.fill(r, 14.0, if hot || tab == res { t.tile_hover } else { t.tile });
-            if tab == res {
-                c.stroke(r, 14.0, t.accent, 1.0);
+        let on = self.tab_tile();
+        for (i, r) in tile_places(self.stats.len()).0.into_iter().enumerate() {
+            let (stat, (value, detail)) = (self.stats[i], self.values[i].clone());
+            // A stat with no list of apps behind it is only to be read.
+            let hot = if stat.res.is_empty() { 0.0 } else { self.add_hit(r, Hit::Tile(stat.id)) };
+            // (icon, label, label's top, number, number's top, meter's top and height)
+            let (tall, icon, small, ly, large, vy, my, mh) = match r.h as i32 {
+                60.. => (true, 13.0, 11.0, 7.0, 19.0, 23.0, 51.0, 4.0),
+                45..60 => (false, 12.0, 10.5, 6.0, 15.5, 21.0, 45.0, 3.0),
+                _ => (false, 11.0, 9.5, 4.0, 13.0, 16.0, 34.0, 2.0),
+            };
+            c.panel(r, if tall { 14.0 } else { 11.0 }, mix(t.tile, t.tile_hover, if on == Some(i) { 1.0 } else { hot }), &t);
+            let (x, w) = (r.x + 9.0, r.w - 17.0);
+            c.icon(stat.icon, x, r.y + ly + small * 0.7 - icon / 2.0, icon, t.dim);
+            c.line_text(stat.label, Face::Sans, small, t.dim, x + icon + 4.0, r.y + ly, w - icon - 3.0);
+
+            let uw = if value.unit.is_empty() { 0.0 } else { c.width(value.unit, Face::Sans, large * 0.62) + 3.0 };
+            let (nw, _) = c.measure(&value.number, Face::Display, large, 1000.0, false);
+            // names and long times shrink a little before they are cut short
+            let k = ((w - uw) / nw.max(1.0)).clamp(0.7, 1.0);
+            let nw = (nw * k + 1.0).min(w - uw + 1.0);
+            c.line_text(&value.number, Face::Display, large * k, t.text, x, r.y + vy + large * (1.0 - k) * 0.8, nw);
+            c.line_text(value.unit, Face::Sans, large * 0.62, t.dim, x + nw + 2.0, r.y + vy + large * 0.42, uw + 3.0);
+
+            if value.level.is_some() {
+                let track = R::new(x, r.y + my, w, mh);
+                self.gauge(c, track, None, t.load(value.load), Of::Tile(i));
             }
-            c.line_text(label, Face::Sans, 11.0, t.dim, r.x + 9.0, r.y + 7.0, 70.0);
-            let (w, _) = c.measure(&value, Face::MonoBold, 17.0, 80.0, false);
-            c.line_text(&value, Face::MonoBold, 17.0, t.text, r.x + 9.0, r.y + 25.0, 70.0);
-            c.line_text(unit, Face::Sans, 11.0, t.dim, r.x + 11.0 + w, r.y + 30.0, 24.0);
-            let track = R::new(r.x + 9.0, r.y + 49.0, 68.0, 4.0);
-            c.fill(track, 2.0, t.track);
-            c.fill(R::new(track.x, track.y, track.w * (pct.clamp(2.0, 100.0) as f32) / 100.0, 4.0), 2.0, color);
-            c.spark(&self.rings[i], R::new(r.x + 9.0, r.y + 58.0, 68.0, 18.0), color);
+            if tall {
+                for (line, y) in detail.iter().filter(|d| !d.is_empty()).zip([57.0, 68.5]) {
+                    let (dw, _) = c.measure(line, Face::Sans, 10.0, 1000.0, false);
+                    c.line_text(line, Face::Sans, 10.0 * (w / dw.max(1.0)).clamp(0.8, 1.0), t.dim, x, r.y + y, w + 2.0);
+                }
+            }
+        }
+        if let Some(r) = self.tab_at {
+            c.stroke(r, if r.h > 60.0 { 14.0 } else { 11.0 }, t.accent, 1.0);
         }
     }
 
-    /// One line for the worst finding; the rest are counted and listed on the dashboard.
+    /// One line for the worst finding. The rest are counted; a click lists them on the
+    /// dashboard or, when clicks don't open it, shows the next one here.
     fn draw_finding(&mut self, c: &mut Canvas, r: R) {
         let t = self.theme;
-        let hot = self.add_hit(r, Hit::Finding);
-        c.fill(r, 12.0, if hot { t.tile_hover } else { t.tile });
         let findings = self.view["findings"].as_array().cloned().unwrap_or_default();
-        let Some(f) = findings.first() else {
-            c.dot(r.x + 14.0, r.y + 26.0, 4.0, CALM);
-            c.line_text("Nothing needs attention", Face::Sans, 12.5, t.dim, r.x + 27.0, r.y + 17.0, 300.0);
+        let hot = if self.links || findings.len() > 1 { self.add_hit(r, Hit::Finding) } else { 0.0 };
+        c.panel(r, 12.0, mix(t.tile, t.tile_hover, hot), &t);
+        let shown = if self.links { 0 } else { self.finding % findings.len().max(1) };
+        let Some(f) = findings.get(shown) else {
+            // a high figure shows in the header at once, an alert only when it lasts
+            let calm = matches!(txt(&self.view["headline"]["state"]), "calm" | "");
+            c.dot(r.x + 14.0, r.y + 26.0, 4.0, if calm { t.calm } else { t.dim });
+            c.line_text(if calm { "Nothing needs attention" } else { "No alerts so far: nothing has stayed high for long" }, Face::Sans, 12.5, t.dim, r.x + 27.0, r.y + 17.0, 300.0);
             return;
         };
-        c.dot(r.x + 14.0, r.y + 26.0, 4.0, level_color(txt(&f["level"])));
+        c.dot(r.x + 14.0, r.y + 26.0, 4.0, t.level(txt(&f["level"])));
         let mut w = r.w - 37.0;
         if findings.len() > 1 {
-            let chip = format!("+{} more", findings.len() - 1);
+            let chip = if self.links { format!("+{} more", findings.len() - 1) } else { format!("{} of {}", shown + 1, findings.len()) };
             let (cw, _) = c.measure(&chip, Face::Mono, 10.0, 100.0, false);
             let pill = R::new(r.x + r.w - cw - 22.0, r.y + 18.0, cw + 12.0, 16.0);
             c.fill(pill, 8.0, t.track);
@@ -773,165 +702,215 @@ impl Ui {
 
     fn draw_modes(&mut self, c: &mut Canvas, y: f32) {
         let t = self.theme;
-        c.fill(R::new(PAD, y, INNER, 36.0), 12.0, t.tile);
+        c.panel(R::new(PAD, y, INNER, 36.0), 12.0, t.tile, &t);
         let w = (INNER - 10.0) / 3.0;
+        let at = R::new(self.mode_x, y + 3.0, w, 30.0);
+        c.fill(at, 9.0, t.tile_hover);
+        c.fill(R::new(at.x + 8.0, at.y, at.w - 16.0, 1.0), 0.0, t.rim_top);
         for (i, (mode, label)) in [(Mode::App, "Apps"), (Mode::Project, "Projects"), (Mode::Process, "Processes")].into_iter().enumerate() {
-            let r = R::new(PAD + 3.0 + i as f32 * (w + 2.0), y + 3.0, w, 30.0);
+            let r = R::new(mode_left(i), y + 3.0, w, 30.0);
             let on = self.mode == mode;
             let hot = self.add_hit(r, Hit::Mode(mode));
-            if on {
-                c.fill(r, 9.0, t.tile_hover);
-                c.fill(R::new(r.x + 8.0, r.y, r.w - 16.0, 1.0), 0.0, t.rim_top);
-            }
-            let color = if on || hot { t.text } else { t.dim };
+            let color = mix(t.dim, t.text, if on { 1.0 } else { hot });
             c.text(label, Face::Semi, 12.0, color, R::new(r.x, r.y + 6.5, r.w, 20.0), false, CENTER);
         }
     }
 
-    fn draw_list(&mut self, c: &mut Canvas) {
+    fn draw_list(&mut self, c: &mut Canvas, y: f32) {
         let t = self.theme;
         let tab = self.tab();
         let title = match tab {
-            "memory" => "MEMORY",
-            "io" => "DISK AND FILE I/O",
+            "memory" => "RAM",
+            "io" => "disk",
             "gpu" => "GPU",
-            "faults" => "PAGING",
-            "net" => "NETWORK",
+            "faults" => "paging",
+            "net" => "network",
+            "handles" => "handles",
             _ => "CPU",
         };
-        c.line_text(&format!("TAKING THE MOST {title}"), Face::Semi, 11.0, t.dim, PAD + 2.0, 292.0, 240.0);
         let mut right = PAD + INNER;
-        for (res, label) in [("faults", "Paging"), ("net", "Network")] {
-            if tab != res && !self.busy_enough(res) {
+        for (res, label) in [("net", "Network"), ("faults", "Paging"), ("gpu", "GPU"), ("io", "Disk"), ("memory", "RAM"), ("cpu", "CPU")] {
+            let tile = self.stats.iter().any(|s| s.res == res);
+            let main = !matches!(res, "net" | "faults");
+            if tile || (tab != res && !main && !self.busy_enough(res)) {
                 continue;
             }
             let (w, _) = c.measure(label, Face::Sans, 11.0, 90.0, false);
-            let r = R::new(right - w - 16.0, 290.0, w + 16.0, 21.0);
+            let r = R::new(right - w - 14.0, y, w + 14.0, 21.0);
             right = r.x - 2.0;
             let hot = self.add_hit(r, Hit::More(res));
             if tab == res {
                 c.fill(r, 8.0, t.tile_hover);
             }
-            c.line_text(label, Face::Sans, 11.0, if tab == res || hot { t.text } else { t.dim }, r.x + 8.0, r.y + 3.0, w + 6.0);
+            c.line_text(label, Face::Sans, 11.0, mix(t.dim, t.text, if tab == res { 1.0 } else { hot }), r.x + 7.0, r.y + 3.0, w + 6.0);
         }
+        let room = right - PAD - 6.0;
+        let long = format!("Using the most {title}");
+        let title = if c.measure(&long, Face::Semi, 12.5, 400.0, false).0 < room { long } else { format!("Top {title}") };
+        c.line_text(&title, Face::Semi, 12.5, t.text, PAD + 2.0, y + 1.0, room);
 
-        let view = R::new(PAD, 318.0, INNER, 183.0);
+        let view = R::new(PAD, y + 28.0, INNER, self.list_h);
         let items = self.view["tops"][tab].as_array().cloned().unwrap_or_default();
         self.list_at = view;
         self.list_max = (items.len() as f32 * 37.0 - 2.0 - view.h).max(0.0);
         self.list_scroll = self.list_scroll.min(self.list_max);
+        self.list_shown = self.list_shown.min(self.list_max);
+        // rows arriving after a change of list: a short slide while they appear
+        let (k, slide) = (self.list_in, (1.0 - self.list_in) * 10.0);
         if items.is_empty() {
             c.line_text("Nothing measurable right now.", Face::Sans, 12.0, t.dim, view.x + 8.0, view.y + 5.0, 300.0);
             return;
         }
         let width = if self.list_max > 0.0 { view.w - 8.0 } else { view.w };
+        // room for the chevron when rows can be opened
+        let end = if self.links { 24.0 } else { 12.0 };
         c.clip(Some(view));
         for (i, it) in items.iter().enumerate() {
-            let y = view.y + i as f32 * 37.0 - self.list_scroll;
+            let y = view.y + i as f32 * 37.0 - self.list_shown;
             if y + 35.0 <= view.y || y >= view.y + view.h {
                 continue;
             }
-            let r = R::new(view.x, y, width, 35.0);
+            let mut r = R::new(view.x, y, width, 35.0);
             // only the part inside the list can be clicked
             let top = r.y.max(view.y);
-            let hot = self.add_hit(R::new(r.x, top, r.w, (r.y + r.h).min(view.y + view.h) - top), Hit::Row(txt(&it["key"]).to_string()));
-            if hot {
-                c.fill(r, 10.0, t.tile_hover);
-                c.text("›", Face::Sans, 14.0, t.dim, R::new(r.x + r.w - 16.0, y + 3.0, 10.0, 20.0), false, LEFT);
+            let key = txt(&it["key"]);
+            if self.links {
+                let hot = self.add_hit(R::new(r.x, top, r.w, (r.y + r.h).min(view.y + view.h) - top), Hit::Row(key.to_string()));
+                if hot > 0.0 {
+                    c.fill(r, 10.0, fade(t.tile_hover, hot));
+                    c.text("›", Face::Sans, 14.0, fade(t.dim, hot), R::new(r.x + r.w - 18.0 + 2.0 * hot, y + 3.0, 10.0, 20.0), false, LEFT);
+                }
             }
+            r.x += slide;
             let value = txt(&it["display"]);
             let (vw, _) = c.measure(value, Face::MonoBold, 13.0, 160.0, false);
-            c.text(value, Face::MonoBold, 13.0, t.text, R::new(r.x + r.w - 24.0 - vw, y + 6.0, vw + 4.0, 20.0), false, LEFT);
+            c.text(value, Face::MonoBold, 13.0, fade(t.text, k), R::new(r.x + r.w - end - vw, y + 6.0, vw + 4.0, 20.0), false, LEFT);
             let count = num(&it["count"]) as u64;
             let chip = (count > 1).then(|| count.to_string());
             let cw = chip.as_ref().map(|s| c.measure(s, Face::Mono, 10.0, 60.0, false).0 + 12.0);
-            let room = r.w - 24.0 - vw - 16.0 - cw.map_or(0.0, |w| w + 6.0);
+            let room = r.w - end - vw - 16.0 - cw.map_or(0.0, |w| w + 6.0);
             let label = txt(&it["label"]);
             let (lw, _) = c.measure(label, Face::Sans, 13.0, 600.0, false);
-            c.line_text(label, Face::Sans, 13.0, t.text, r.x + 8.0, y + 5.0, room.min(lw + 6.0));
+            c.line_text(label, Face::Sans, 13.0, fade(t.text, k), r.x + 8.0, y + 5.0, room.min(lw + 6.0));
             if let (Some(s), Some(cw)) = (chip, cw) {
                 let pill = R::new(r.x + 8.0 + room.min(lw) + 6.0, y + 6.0, cw, 16.0);
-                c.fill(pill, 8.0, t.track);
-                c.line_text(&s, Face::Mono, 10.0, t.dim, pill.x + 6.0, pill.y + 1.5, cw);
+                c.fill(pill, 8.0, fade(t.track, k));
+                c.line_text(&s, Face::Mono, 10.0, fade(t.dim, k), pill.x + 6.0, pill.y + 1.5, cw);
             }
             let bar = R::new(r.x + 8.0, y + 27.0, r.w - 16.0, 3.0);
-            c.fill(bar, 1.5, t.track);
-            c.fill(R::new(bar.x, bar.y, bar.w * (num(&it["share"]).clamp(0.02, 1.0) as f32), 3.0), 1.5, t.accent);
+            self.gauge(c, bar, Some(view), t.accent, Of::Row(key.to_string()));
         }
         c.clip(None);
-        scrollbar(c, view, self.list_scroll, self.list_max, t.track);
+        scrollbar(c, view, self.list_shown, self.list_max, &t);
     }
 
-    /// What Claude said, in a card of one size that scrolls inside.
+    /// What the AI said, in a card of one size: who and when stay put, the text scrolls. While
+    /// there is more, the last lines fade out behind a button that says so.
     fn draw_card(&mut self, c: &mut Canvas, r: R) {
         let t = self.theme;
         let ai = &self.view["ai"];
         let credentials = ai["credentials"].as_bool().unwrap_or(false);
         let hover = ai["hover_insights"].as_bool().unwrap_or(false);
-        // (text, face, size, colour, indent, gap above)
-        let mut lines: Vec<(String, Face, f32, u32, f32, f32)> = Vec::new();
-        let body = |s: &str, color| (s.to_string(), Face::Sans, 12.5, color, 0.0, 0.0);
-        let mut link = false;
+        // (text, kind): h headline, p finding, a action, b plain
+        let mut parts: Vec<(String, u8)> = Vec::new();
+        let (mut link, mut when, mut color) = (false, String::new(), t.accent);
         let who = match &self.card {
             Card::Looking(focus) => {
-                lines.push(body(&format!("Reading {focus}…"), t.dim));
-                "CLAUDE · LOOKING".to_string()
+                // the dots count up, on the refresh timer
+                let dots = if self.motion == Motion::Off { 3 } else { 1 + (crate::model::now_ms() / 400 % 3) as usize };
+                parts.push((format!("Reading {focus}{}", ".".repeat(dots)), b'h'));
+                "AI is looking"
             }
             Card::Error(e) => {
-                lines.push(body(e, t.text));
-                "CLAUDE".to_string()
+                parts.push((e.clone(), b'b'));
+                color = t.strained;
+                "AI could not answer"
             }
-            Card::Insight { who, headline, points, actions } => {
-                lines.push((headline.clone(), Face::Semi, 12.5, t.text, 0.0, 0.0));
-                for p in points {
-                    lines.push((format!("•  {p}"), Face::Sans, 12.5, t.text, 6.0, 3.0));
-                }
-                for a in actions {
-                    lines.push((format!("→  {a}"), Face::Sans, 12.5, t.text, 0.0, 4.0));
-                }
-                who.clone()
+            Card::Insight { auto, at, severity, headline, points, actions } => {
+                parts.push((headline.clone(), b'h'));
+                parts.extend(points.iter().map(|p| (p.clone(), b'p')));
+                parts.extend(actions.iter().map(|a| (a.clone(), b'a')));
+                when = ago(*at);
+                color = match severity.as_str() {
+                    "act" => t.critical,
+                    "watch" => t.strained,
+                    _ => t.accent,
+                };
+                if *auto { "AI noticed" } else { "AI says" }
             }
             Card::NoCredentials | Card::Default if !credentials => {
-                lines.push(body("Add Claude credentials to get insights.", t.dim));
-                lines.push(("Paste an API key in Settings".into(), Face::Semi, 12.5, IRIS, 0.0, 2.0));
+                parts.push(("Get a plain-words read on what is slowing this machine".into(), b'h'));
+                parts.push(("Paste an API key in Settings".into(), b'a'));
                 if matches!(self.card, Card::NoCredentials) {
-                    lines.push(("or run `ant auth login` and restart Sentio.".into(), Face::Sans, 12.5, t.dim, 0.0, 2.0));
+                    parts.push((crate::provider::get(&self.shared.ai.cfg().provider).no_credentials(), b'b'));
                 }
                 link = true;
-                "CLAUDE".to_string()
+                "AI"
             }
             Card::NoCredentials | Card::Default => {
-                let hint = if hover {
-                    "Rest the pointer on CPU, Memory, Disk or GPU for a quick read, or ask below."
-                } else {
-                    "Ask below for a read on this machine."
-                };
-                lines.push(body(hint, t.dim));
-                "CLAUDE".to_string()
+                parts.push(("Nothing to report yet".into(), b'h'));
+                parts.push((if hover { "Rest the pointer on a tile for a quick read, or ask below." } else { "Ask below for a read on this machine." }.into(), b'b'));
+                "AI"
             }
         };
         if link {
             self.add_hit(r, Hit::Settings);
         }
-        c.fill(r, 12.0, t.insight);
-        c.stroke(r, 12.0, alpha(IRIS, 0.4), 1.0);
-        let inside = R::new(r.x + 11.0, r.y + 7.0, r.w - 22.0, r.h - 14.0);
-        let heights: Vec<f32> = lines.iter().map(|l| c.measure(&l.0, l.1, l.2, inside.w - l.4, true).1).collect();
-        let total: f32 = 18.0 + heights.iter().sum::<f32>() + lines.iter().map(|l| l.5).sum::<f32>();
+        c.fill(r, 14.0, t.insight);
+        // a light in the corner, in the colour of how serious it is
+        c.glow_in(r, 14.0, r.x + 14.0, r.y + 6.0, 120.0, alpha(color, 0.2));
+        c.stroke(r, 14.0, alpha(color, 0.45), 1.0);
+        c.star(r.x + 20.0, r.y + 19.0, 6.5, color);
+        c.line_text(who, Face::Semi, 12.0, mix(color, t.text, 0.25), r.x + 32.0, r.y + 10.0, 180.0);
+        c.text(&when, Face::Sans, 11.0, t.dim, R::new(r.x + r.w - 134.0, r.y + 11.0, 120.0, 17.0), false, RIGHT);
+
+        let view = R::new(r.x + 14.0, r.y + 33.0, r.w - 28.0, r.h - 41.0);
+        if self.laid.as_ref().is_none_or(|l| l.0 != parts || l.1 != self.theme_name) {
+            let (runs, height) = lay_out(c, &parts, view.w - 8.0);
+            self.laid = Some((parts, self.theme_name.clone(), runs, height));
+        }
+        let Some((_, _, runs, height)) = &self.laid else { return };
         self.card_at = r;
-        self.card_max = (total - inside.h).max(0.0);
+        // A line or two of air at the end, so the last words clear the button's place.
+        self.card_max = if *height <= view.h { 0.0 } else { height + 4.0 - view.h };
         self.card_scroll = self.card_scroll.min(self.card_max);
-        c.clip(Some(inside));
-        let mut y = inside.y - self.card_scroll;
-        c.line_text(&who, Face::MonoBold, 10.0, IRIS, inside.x, y + 1.0, inside.w);
-        y += 18.0;
-        for ((s, face, px, color, indent, gap), h) in lines.into_iter().zip(heights) {
-            y += gap;
-            c.text(&s, face, px, color, R::new(inside.x + indent, y, inside.w - indent, h + 2.0), true, LEFT);
-            y += h;
+        self.card_shown = self.card_shown.min(self.card_max);
+        let (at, k) = (self.card_shown, self.card_in);
+        // 1 while there is plenty left below (or above), falling to 0 at the end
+        let below = ((self.card_max - at) / 16.0).clamp(0.0, 1.0);
+        let above = (at / 16.0).clamp(0.0, 1.0);
+        c.clip(Some(view));
+        for run in runs {
+            let y = view.y + run.y - at + (1.0 - k) * 6.0;
+            if y + run.px * 1.6 < view.y || y > view.y + view.h {
+                continue;
+            }
+            let end = ((view.y + view.h - 14.0 - y - run.px) / 26.0).clamp(0.0, 1.0);
+            let start = ((y - view.y + 6.0) / 12.0).clamp(0.0, 1.0);
+            let shown = k * (1.0 - below * (1.0 - end)) * (1.0 - above * (1.0 - start));
+            let ink = match run.ink {
+                Ink::Strong => t.text,
+                Ink::Body => mix(t.dim, t.text, 0.55),
+                Ink::Accent => mix(color, t.text, 0.2),
+            };
+            if run.text.is_empty() {
+                c.dot(view.x + run.x, y + run.px * 0.72, 2.2, fade(color, shown));
+            } else {
+                c.line_text(&run.text, run.face, run.px, fade(ink, shown), view.x + run.x, y, view.w + 20.0);
+            }
         }
         c.clip(None);
-        scrollbar(c, inside, self.card_scroll, self.card_max, t.track);
+        scrollbar(c, R::new(view.x, view.y, view.w + 7.0, view.h), at, self.card_max, &t);
+        if below > 0.0 {
+            let b = R::new(r.x + r.w / 2.0 - 40.0, r.y + r.h - 26.0, 80.0, 20.0);
+            let hot = if below >= 1.0 { self.add_hit(b, Hit::ReadOn) } else { 0.0 };
+            // opaque, or the text behind would show through
+            c.fill(b, 10.0, fade(mix(t.bg | 0xFF00_0000, color, 0.24 + 0.16 * hot), below));
+            c.stroke(b, 10.0, alpha(color, 0.7 * below), 1.0);
+            c.line_text("More", Face::Semi, 11.0, fade(t.text, below), b.x + 18.0, b.y + 2.0, 40.0);
+            let down = b.y + 9.5 + hot;
+            c.icon("M 3 5 L 8 10.5 L 13 5", b.x + 50.0, down - 5.5, 11.0, fade(t.text, below));
+        }
     }
 
     // ------------------------------------------------------------ acting
@@ -943,7 +922,7 @@ impl Ui {
     fn ask(&mut self, focus: &str, source: &'static str) {
         self.manual = true;
         self.asked = focus.to_string();
-        self.card_scroll = 0.0;
+        (self.card_scroll, self.card_shown, self.card_in) = (0.0, 0.0, 0.0);
         self.ticket += 1;
         if !self.view["ai"]["credentials"].as_bool().unwrap_or(false) {
             self.card = Card::NoCredentials;
@@ -962,16 +941,15 @@ impl Ui {
     }
 
     fn show_insight(&mut self, j: &Value) {
-        let now = crate::model::now_ms() / 1000;
-        let ago = now.saturating_sub(j["at"].as_u64().unwrap_or(now));
-        let when = match () {
-            _ if j["source"] == "auto" => "NOTICED".to_string(),
-            _ if ago < 5 => "JUST NOW".to_string(),
-            _ => format!("{ago} S AGO"),
-        };
         let i = &j["insight"];
+        // the same answer again only gets older
+        if !matches!(&self.card, Card::Insight { headline, .. } if headline == txt(&i["headline"])) {
+            self.card_in = 0.0;
+        }
         self.card = Card::Insight {
-            who: format!("CLAUDE · {when}"),
+            auto: j["source"] == "auto",
+            at: j["at"].as_u64().unwrap_or(crate::model::now_ms() / 1000),
+            severity: txt(&i["severity"]).to_string(),
             headline: txt(&i["headline"]).to_string(),
             points: strings(&i["points"]),
             actions: strings(&i["actions"]),
@@ -993,18 +971,38 @@ impl Ui {
     fn activate(&mut self, hit: Hit) -> bool {
         let port = self.shared.port;
         match hit {
+            Hit::Finding if !self.links => {
+                self.finding += 1;
+                return false;
+            }
             Hit::Dashboard | Hit::Finding => open(&format!("http://127.0.0.1:{port}/")),
             Hit::Settings => open(&format!("http://127.0.0.1:{port}/settings")),
             Hit::Row(key) => open(&format!("http://127.0.0.1:{port}/?group={}&mode={}", encode(&key), self.mode.key())),
             Hit::Mode(mode) => {
-                self.mode = mode;
-                self.list_scroll = 0.0;
-                self.refresh();
+                if self.mode != mode {
+                    self.mode = mode;
+                    self.new_list();
+                    self.refresh();
+                }
                 return false;
             }
-            Hit::Tile(res) | Hit::More(res) => {
+            Hit::Tile(id) => {
+                let res = stats::find(id).map_or("cpu", |s| s.res);
+                if self.tab() != res {
+                    self.new_list();
+                }
+                (self.tab, self.picked) = (Some(res), id);
+                return false;
+            }
+            Hit::ReadOn => {
+                self.card_scroll = (self.card_scroll + CARD - 74.0).min(self.card_max);
+                return false;
+            }
+            Hit::More(res) => {
+                if self.tab() != res {
+                    self.new_list();
+                }
                 self.tab = Some(res);
-                self.list_scroll = 0.0;
                 return false;
             }
             Hit::Ask => {
@@ -1034,7 +1032,8 @@ impl Ui {
         }
         let ai = &self.view["ai"];
         let wanted = |k: &str| ai[k].as_bool().unwrap_or(false);
-        if let Some(Hit::Tile(res)) = hit
+        if let Some(Hit::Tile(id)) = hit
+            && let Some(res) = stats::find(id).map(|s| s.res)
             && moved
             && wanted("enabled")
             && wanted("hover_insights")
@@ -1073,16 +1072,79 @@ impl Ui {
             }
             self.canvas = Some(c);
         }
-        unsafe { EndPaint(self.hwnd, &ps) };
+        unsafe {
+            EndPaint(self.hwnd, &ps);
+            if self.clock.moving {
+                SetTimer(self.hwnd, T_FRAME, self.pace, None);
+            } else {
+                KillTimer(self.hwnd, T_FRAME);
+            }
+        }
     }
 }
 
-fn scrollbar(c: &Canvas, view: R, at: f32, max: f32, color: u32) {
+fn scrollbar(c: &Canvas, view: R, at: f32, max: f32, t: &Theme) {
     if max <= 0.0 {
         return;
     }
     let h = (view.h * view.h / (view.h + max)).max(20.0);
-    c.fill(R::new(view.x + view.w - 3.0, view.y + (view.h - h) * at / max, 3.0, h), 1.5, color);
+    let x = view.x + view.w - 3.0;
+    c.fill(R::new(x, view.y, 3.0, view.h), 1.5, t.track);
+    c.fill(R::new(x, view.y + (view.h - h) * at / max, 3.0, h), 1.5, mix(t.dim, t.accent, 0.4));
+}
+
+/// Places the AI's text in a column `w` wide. Figures and their units are set strong, so the
+/// numbers can be picked out without reading every word. Returns the runs and the height.
+fn lay_out(c: &mut Canvas, parts: &[(String, u8)], w: f32) -> (Vec<Run>, f32) {
+    let (mut runs, mut y) = (Vec::new(), 0.0);
+    for (i, (text, kind)) in parts.iter().enumerate() {
+        // (face, its strong face, size, line height, indent, space above)
+        let (face, strong, px, line, indent, above) = match kind {
+            b'h' => (Face::Display, Face::Display, 15.5, 20.5, 0.0, 0.0),
+            b'p' => (Face::Sans, Face::Semi, 12.5, 18.0, 13.0, 7.0),
+            b'a' => (Face::Semi, Face::Semi, 12.5, 18.0, 17.0, 8.0),
+            _ => (Face::Sans, Face::Semi, 12.5, 18.0, 0.0, 5.0),
+        };
+        y += if i > 0 { above } else { 0.0 };
+        match kind {
+            b'p' => runs.push(Run { text: String::new(), x: 3.0, y, face, px, ink: Ink::Accent }),
+            b'a' => runs.push(Run { text: "→".into(), x: 0.0, y, face: Face::Semi, px, ink: Ink::Accent }),
+            _ => {}
+        }
+        let space = c.measure("a a", face, px, 200.0, false).0 - 2.0 * c.measure("a", face, px, 200.0, false).0;
+        let mut x = indent;
+        let mut number = false;
+        for word in text.split_whitespace() {
+            let unit = number && ["%", "B", "KB", "MB", "GB", "TB", "KB/s", "MB/s", "GB/s", "ms", "s", "°C", "min", "GHz", "W"].contains(&word.trim_end_matches([',', '.', ';', ')', ':']));
+            number = word.chars().any(|ch| ch.is_ascii_digit());
+            let bold = number || unit;
+            let (f, ink) = match kind {
+                b'h' => (face, Ink::Strong),
+                b'a' => (face, Ink::Strong),
+                _ if bold => (strong, Ink::Strong),
+                _ => (face, Ink::Body),
+            };
+            let (ww, _) = c.measure(word, f, px, 2000.0, false);
+            if x > indent && x + ww > w {
+                x = indent;
+                y += line;
+            }
+            // words set alike follow in one run
+            match runs.last_mut() {
+                Some(r) if x > indent && r.face == f && r.ink == ink && r.y == y && r.x >= indent => {
+                    r.text.push(' ');
+                    r.text.push_str(word);
+                    x = r.x + c.measure(&r.text, f, px, 2000.0, false).0 + space;
+                }
+                _ => {
+                    runs.push(Run { text: word.into(), x, y, face: f, px, ink });
+                    x += ww + space;
+                }
+            }
+        }
+        y += line;
+    }
+    (runs, y)
 }
 
 /// Percent-encodes a group key for the dashboard's address.
@@ -1108,10 +1170,14 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
     match msg {
         WM_PAINT if with_ui(Ui::paint).is_some() => 0,
         WM_ERASEBKGND => 1,
+        // Windows draws its glass only behind an active window; this one always counts as such.
+        WM_NCACTIVATE => unsafe { DefWindowProcW(hwnd, msg, 1, lparam) },
         WM_ACTIVATE => {
             // Leaving the popup closes it.
             if (wparam & 0xFFFF) as u32 == WA_INACTIVE {
                 later_close();
+            } else {
+                with_ui(|u| u.hover_from = None);
             }
             0
         }
@@ -1121,20 +1187,37 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         }
         WM_TIMER => {
             with_ui(|u| {
+                if wparam == T_FRAME {
+                    return if u.gliding { u.glide() } else { u.invalidate() };
+                }
                 if wparam == T_HOVER {
                     unsafe { KillTimer(hwnd, T_HOVER) };
-                    if let Some(Hit::Tile(res)) = u.hover {
-                        u.ask(res, "hover");
+                    if let Some(stat) = u.hover.as_ref().and_then(|h| if let Hit::Tile(id) = h { stats::find(id) } else { None }) {
+                        u.ask(stat.res, "hover");
                         u.invalidate();
                     }
                     return;
                 }
+                if let Some((widget, last)) = u.hover_from {
+                    if pointer_over(hwnd) || pointer_over(widget) {
+                        u.hover_from = Some((widget, Instant::now()));
+                    } else if last.elapsed() > u.hover_close {
+                        later_close();
+                    }
+                }
                 u.shared.touch();
+                if matches!(u.card, Card::Looking(_)) && u.motion != Motion::Off {
+                    u.invalidate();
+                }
+            });
+            0
+        }
+        WM_DATA => {
+            with_ui(|u| {
                 let seq = u.shared.current().seq;
                 if seq != u.seq {
                     u.seq = seq;
                     u.refresh();
-                    u.record();
                     u.follow_auto();
                     u.invalidate();
                 }
@@ -1226,14 +1309,41 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
     }
 }
 
-/// GDI+ and the window class are set up on first use.
+/// True when the pointer is on (or just beside) a window.
+fn pointer_over(hwnd: HWND) -> bool {
+    let (mut p, mut r): (POINT, RECT) = unsafe { (zeroed(), zeroed()) };
+    let known = unsafe { GetCursorPos(&mut p) != 0 && GetWindowRect(hwnd, &mut r) != 0 };
+    known
+        && p.x >= r.left - 10
+        && p.x < r.right + 10
+        && p.y >= r.top - 10
+        && p.y < r.bottom + 10
+}
+
+/// Asks the AI about the whole machine in the open popup.
+pub fn ask() {
+    with_ui(|u| {
+        u.ask("overall", "manual");
+        u.invalidate();
+    });
+}
+
+/// A click on the widget while the popup is up only because the pointer rested there: keep
+/// it open like any other. False when it was not open that way.
+pub fn pin() -> bool {
+    let hwnd = with_ui(|u| u.hover_from.take().map(|_| u.hwnd)).flatten();
+    if let Some(h) = hwnd {
+        unsafe { SetForegroundWindow(h) };
+    }
+    hwnd.is_some()
+}
+
+/// The window class is set up on first use.
 fn prepare() -> Vec<u16> {
+    crate::paint::start();
     static ONCE: std::sync::Once = std::sync::Once::new();
     let class = wide("SentioPopup");
     ONCE.call_once(|| unsafe {
-        let mut token = 0usize;
-        let input = GdiplusStartupInput { GdiplusVersion: 1, DebugEventCallback: 0, SuppressBackgroundThread: 0, SuppressExternalCodecs: 1 };
-        GdiplusStartup(&mut token, &input, null_mut());
         let mut wc: WNDCLASSW = zeroed();
         wc.lpfnWndProc = Some(window_proc);
         wc.hInstance = GetModuleHandleW(null());
@@ -1261,6 +1371,7 @@ pub fn is_open() -> bool {
 pub fn close() -> bool {
     let Some(ui) = UI.with(|u| u.try_borrow_mut().ok().and_then(|mut u| u.take())) else { return false };
     let hwnd = ui.hwnd;
+    WINDOW.store(0, Ordering::Relaxed);
     drop(ui);
     unsafe { DestroyWindow(hwnd) };
     CLOSED.set(Some(Instant::now()));
@@ -1268,12 +1379,59 @@ pub fn close() -> bool {
     true
 }
 
-/// Opens above the tray icon when `anchor` (its centre, its top) is given, else bottom
-/// right; always inside the work area.
-pub fn show(shared: &Arc<Shared>, anchor: Option<(f64, f64)>) {
+/// The popup's corner for a size: centred on what opened it, never covering it, and inside
+/// the work area.
+fn position(anchor: Anchor, area: RECT, width: i32, height: i32, margin: i32) -> (i32, i32) {
+    let across = |cx: i32| (cx - width / 2).clamp(area.left + margin, (area.right - width - margin).max(area.left + margin));
+    let (top, bottom) = (area.top + margin, area.bottom - height - margin);
+    match anchor {
+        Anchor::Corner => (area.right - width - margin, bottom),
+        Anchor::Tray(x, y) => (across(x as i32), if y as i32 <= area.top { top } else { bottom }),
+        Anchor::Beside(r, wanted) => {
+            let gap = margin / 2;
+            let y_beside = ((r.top + r.bottom - height) / 2).clamp(top, bottom.max(top));
+            // Where each side would put it, and whether it fits there.
+            let at = |side: Side| match side {
+                Side::Above => ((across((r.left + r.right) / 2), (r.top - gap - height).min(bottom)), r.top - gap - height >= area.top),
+                Side::Below => ((across((r.left + r.right) / 2), (r.bottom + gap).max(top)), r.bottom + gap + height <= area.bottom),
+                Side::Left => ((r.left - gap - width, y_beside), r.left - gap - width >= area.left),
+                _ => ((r.right + gap, y_beside), r.right + gap + width <= area.right),
+            };
+            let roomier = if area.right - r.right >= r.left - area.left { Side::Right } else { Side::Left };
+            let order = [wanted, Side::Above, Side::Below, roomier];
+            let fits = order.into_iter().filter(|s| *s != Side::Auto).map(at).find(|x| x.1);
+            let (x, y) = fits.unwrap_or_else(|| at(roomier)).0;
+            (x.clamp(area.left, (area.right - width).max(area.left)), y)
+        }
+    }
+}
+
+/// The popup as Settings shows it: a bitmap file, drawn by the same code from the live
+/// numbers. `room` is the height of the screen it would open on.
+pub fn preview(shared: &Arc<Shared>, set: crate::config::UiConfig, room: f32, scale: f32) -> Option<Vec<u8>> {
+    crate::paint::start();
+    let mut ui = Ui::new(null_mut(), shared, scale);
+    ui.trial = Some(set);
+    ui.refresh();
+    ui.follow_auto();
+    ui.card_in = 1.0;
+    ui.list_h = list_height(ui.rest_height(), room);
+    ui.size = ((W * scale).round() as i32, (ui.content_height().min(room) * scale).round() as i32);
+    let mut c = Canvas::new(ui.size.0, ui.size.1)?;
+    ui.draw(&mut c);
+    Some(c.bmp())
+}
+
+/// Opens the popup, always inside the work area. `hovered` is the widget the pointer rested
+/// on: the popup then opens without taking the keyboard.
+pub fn show(shared: &Arc<Shared>, anchor: Anchor, hovered: Option<HWND>) {
     close();
     let class = prepare();
-    let point = anchor.map_or(POINT { x: 0, y: 0 }, |(x, y)| POINT { x: x as i32, y: y as i32 });
+    let point = match anchor {
+        Anchor::Corner => POINT { x: 0, y: 0 },
+        Anchor::Tray(x, y) => POINT { x: x as i32, y: y as i32 },
+        Anchor::Beside(r, _) => POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 },
+    };
     let area = work_area(point);
     let title = wide("Sentio");
     let hwnd = unsafe {
@@ -1282,7 +1440,7 @@ pub fn show(shared: &Arc<Shared>, anchor: Option<(f64, f64)>) {
             class.as_ptr(),
             title.as_ptr(),
             WS_POPUP,
-            anchor.map_or(area.right - 1, |_| point.x),
+            if matches!(anchor, Anchor::Corner) { area.right - 1 } else { point.x.clamp(area.left, area.right - 1) },
             area.bottom - 1,
             1,
             1,
@@ -1296,73 +1454,39 @@ pub fn show(shared: &Arc<Shared>, anchor: Option<(f64, f64)>) {
         return;
     }
     shared.touch();
-    let cfg = shared.cfg();
-    let past = shared.hist.read().unwrap().since(10);
-    let recent = &past[past.len().saturating_sub(60)..];
-    let rings = [
-        recent.iter().map(|p| p.cpu).collect(),
-        recent.iter().map(|p| p.commit).collect(),
-        recent.iter().map(|p| p.disk.max((p.lat * 2.0).min(100.0))).collect(),
-        recent.iter().map(|p| p.gpu).collect(),
-    ];
     let scale = unsafe { GetDpiForWindow(hwnd) }.max(96) as f32 / 96.0;
-    let mut ui = Box::new(Ui {
-        hwnd,
-        shared: shared.clone(),
-        canvas: None,
-        scale,
-        size: (1, 1),
-        theme_name: String::new(),
-        theme: theme("night"),
-        mode: Mode::parse(&cfg.ui.default_mode),
-        tab: None,
-        seq: shared.current().seq,
-        view: Value::Null,
-        rings,
-        hits: Vec::new(),
-        hover: None,
-        focus: None,
-        pointer: None,
-        card: Card::Default,
-        manual: false,
-        asked: String::new(),
-        ticket: 0,
-        list_scroll: 0.0,
-        card_scroll: 0.0,
-        page_scroll: 0.0,
-        list_at: R::new(0.0, 0.0, 0.0, 0.0),
-        card_at: R::new(0.0, 0.0, 0.0, 0.0),
-        list_max: 0.0,
-        card_max: 0.0,
-        page_max: 0.0,
-    });
+    let mut ui = Box::new(Ui::new(hwnd, shared, scale));
+    ui.hover_from = hovered.map(|w| (w, Instant::now()));
     ui.refresh();
     ui.follow_auto();
-
+    ui.card_in = 1.0;
+    ui.mode_x = mode_left(ui.mode as usize);
     let margin = (12.0 * scale) as i32;
     let width = (W * scale).round() as i32;
+    let room = (area.bottom - area.top - 2 * margin) as f32 / scale;
+    ui.list_h = list_height(ui.rest_height(), room);
     let height = ((ui.content_height() * scale).round() as i32).min(area.bottom - area.top - 2 * margin);
     ui.size = (width, height);
-    let (x, y) = match anchor {
-        Some(_) => (
-            (point.x - width / 2).clamp(area.left + margin, (area.right - width - margin).max(area.left + margin)),
-            if point.y <= area.top { area.top + margin } else { area.bottom - height - margin },
-        ),
-        None => (area.right - width - margin, area.bottom - height - margin),
-    };
+    let (x, y) = position(anchor, area, width, height, margin);
     UI.with(|u| *u.borrow_mut() = Some(ui));
+    WINDOW.store(hwnd as isize, Ordering::Relaxed);
     CLOSED.set(None);
 
     unsafe {
         SetWindowPos(hwnd, HWND_TOPMOST, x, y, width, height, SWP_NOACTIVATE);
         // Windows' own acrylic behind whatever is not painted opaque; no open or close fade.
-        set_attribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &DWMWCP_ROUND);
         set_attribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &1i32);
         set_attribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &DWMSBT_TRANSIENTWINDOW);
         DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 });
-        ShowWindow(hwnd, SW_SHOW);
+        if hovered.is_some() {
+            // Not active, but the glass should look as if it were.
+            SendMessageW(hwnd, WM_NCACTIVATE, 1, 0);
+        }
+        ShowWindow(hwnd, if hovered.is_some() { SW_SHOWNOACTIVATE } else { SW_SHOW });
         UpdateWindow(hwnd);
-        SetForegroundWindow(hwnd);
+        if hovered.is_none() {
+            SetForegroundWindow(hwnd);
+        }
         SetTimer(hwnd, T_REFRESH, 200, None);
     }
 }
@@ -1372,15 +1496,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_theme_is_complete() {
-        for name in ["night", "day", "tokyo", "mocha", "dracula", "nord", "github"] {
-            let t = theme(name);
-            for c in [t.bg, t.text, t.dim, t.accent, t.tile, t.tile_hover, t.track, t.rim, t.rim_top, t.insight, t.glow_a, t.glow_b, t.sheen] {
-                assert!(c >> 24 > 0, "{name}");
+    fn opens_beside_the_widget() {
+        let area = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
+        let on = |side, l, t, r, b| position(Anchor::Beside(RECT { left: l, top: t, right: r, bottom: b }, side), area, 400, 742, 12);
+        let at = |l, t, r, b| on(Side::Auto, l, t, r, b);
+        // a chosen side is used when there is room for it
+        assert_eq!(on(Side::Left, 1500, 1000, 1700, 1028), (1094, 278));
+        assert_eq!(on(Side::Left, 100, 1000, 300, 1028), at(100, 1000, 300, 1028));
+        // on the taskbar: above it, inside the work area
+        assert_eq!(at(1500, 1038, 1700, 1074), (1400, 278));
+        // near the top: below
+        assert_eq!(at(100, 20, 300, 56), (12, 62));
+        // in the middle: beside, on the roomier side, never on top of the widget
+        assert_eq!(at(300, 500, 500, 536).0, 506);
+        assert_eq!(at(1400, 500, 1600, 536).0, 994);
+    }
+
+    #[test]
+    fn any_number_of_tiles_fits() {
+        for n in 1..=stats::ALL.len() {
+            let (at, h) = tile_places(n);
+            assert_eq!(at.len(), n);
+            for (i, r) in at.iter().enumerate() {
+                assert!(r.x >= PAD - 0.01 && r.x + r.w <= PAD + INNER + 0.01 && r.y >= TOP && r.y + r.h <= TOP + h + 0.01, "{n} {i}");
+                assert!(r.w >= 85.0, "{n}: too narrow");
+                let apart = |o: &R| o.x >= r.x + r.w || r.x >= o.x + o.w || o.y >= r.y + r.h || r.y >= o.y + o.h;
+                assert!(at[..i].iter().all(apart), "{n} {i} overlaps");
             }
-            assert_eq!(t.dark, name != "day", "{name}");
         }
-        assert_eq!(css_color("rgba(20,18,36,.5)"), Some(0x7F14_1224));
+        // five rows of apps when there is room, never fewer than three
+        assert_eq!((list_height(560.0, 1000.0), list_height(800.0, 950.0), list_height(900.0, 700.0)), (183.0, 146.0, 109.0));
+    }
+
+    #[test]
+    fn the_ai_text_keeps_every_word() {
+        crate::paint::start();
+        let mut c = Canvas::new(1, 1).unwrap();
+        let parts = [
+            ("RAM is 92% full; Claude Code holds 14.2 GB".to_string(), b'h'),
+            ("node (vite) uses 3.1 GB in sentio, up 1.2 GB in ten minutes.".to_string(), b'p'),
+            ("Close the two idle dev servers on ports 5173 and 5174".to_string(), b'a'),
+        ];
+        let (runs, height) = lay_out(&mut c, &parts, 332.0);
+        let words = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        let (drawn, given): (Vec<_>, Vec<_>) = (runs.iter().flat_map(|r| words(&r.text)).filter(|w| w != "→").collect(), parts.iter().flat_map(|p| words(&p.0)).collect());
+        assert_eq!(drawn, given);
+        assert!(runs.iter().any(|r| r.text == "3.1 GB" && r.ink == Ink::Strong));
+        for r in &runs {
+            assert!(r.y + r.px <= height && r.x + c.measure(&r.text, r.face, r.px, 2000.0, false).0 <= 333.0, "{}", r.text);
+        }
     }
 
     #[test]

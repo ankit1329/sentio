@@ -37,6 +37,11 @@ pub struct SysPoint {
     pub rx: f32,
     pub tx: f32,
     pub faults: f32,
+    pub temp: f32,
+    /// Percent of the video memory there is.
+    pub vram: f32,
+    pub read: f32,
+    pub write: f32,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -86,6 +91,10 @@ impl History {
             rx: sys.net.rx_bps as f32,
             tx: sys.net.tx_bps as f32,
             faults: sys.mem.page_reads_s as f32,
+            temp: sys.cpu.temp.unwrap_or(0.0) as f32,
+            vram: pct(sys.gpu.vram as f64, sys.gpu.vram_total as f64) as f32,
+            read: sys.disks.iter().map(|d| d.read_bps).sum::<f64>() as f32,
+            write: sys.disks.iter().map(|d| d.write_bps).sum::<f64>() as f32,
         });
 
         if sys.t.saturating_sub(self.last_group) >= GROUP_EVERY_MS {
@@ -99,7 +108,7 @@ impl History {
                     }
                     e.1.push_back(GPoint {
                         cpu: g.cpu as f32,
-                        mem: (g.private as f64 / 1048576.0) as f32,
+                        mem: (g.ram as f64 / 1048576.0) as f32,
                         io: (g.io / 1024.0) as f32,
                         gpu: g.gpu as f32,
                         faults: g.faults as f32,
@@ -119,7 +128,7 @@ impl History {
                 }
                 e.1.push_back(GPoint {
                     cpu: p.cpu as f32,
-                    mem: (p.private as f64 / 1048576.0) as f32,
+                    mem: (p.ram as f64 / 1048576.0) as f32,
                     io: (p.io() / 1024.0) as f32,
                     gpu: p.gpu as f32,
                     faults: p.faults as f32,
@@ -153,7 +162,7 @@ impl History {
             .rev()
             .map(|p| match res {
                 Res::Cpu => p.cpu,
-                Res::Memory => p.mem,
+                Res::Memory | Res::Commit => p.mem,
                 Res::Io => p.io,
                 Res::Gpu => p.gpu,
                 Res::Faults => p.faults,
@@ -251,7 +260,7 @@ impl Rollup {
                 a.cpu_sum += g.cpu;
                 a.io_bytes += g.io * dt_secs;
                 a.faults += g.faults * dt_secs;
-                a.mem_max = a.mem_max.max(g.private);
+                a.mem_max = a.mem_max.max(g.ram);
                 a.count_max = a.count_max.max(g.count);
             }
         }

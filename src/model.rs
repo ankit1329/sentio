@@ -8,6 +8,10 @@ pub struct Cpu {
     pub util: f64,
     /// Current clock as % of base. Well under 100 under load = throttling.
     pub perf: f64,
+    /// Current clock speed in MHz, averaged over all cores.
+    pub mhz: f64,
+    /// Degrees Celsius from Windows' own sensor, on machines that have one.
+    pub temp: Option<f64>,
     pub queue: f64,
     pub max_core: f64,
     pub cores: usize,
@@ -51,6 +55,10 @@ pub struct Gpu {
     pub engine: String,
     pub dedicated: u64,
     pub shared: u64,
+    /// Video memory in use and there is: the card's own, or for graphics built into the
+    /// processor the RAM it borrows.
+    pub vram: u64,
+    pub vram_total: u64,
 }
 
 #[derive(Serialize, Clone, Default, Debug)]
@@ -82,6 +90,11 @@ pub struct System {
     pub counts: Counts,
     pub on_ac: bool,
     pub battery: Option<u8>,
+    /// What the battery is giving or, plugged in, taking.
+    pub battery_watts: Option<f64>,
+    pub battery_left_s: Option<u64>,
+    /// The hottest drive, in degrees Celsius; read only while something shows it.
+    pub drive_temp: Option<f64>,
     pub uptime_s: u64,
 }
 
@@ -91,6 +104,10 @@ impl System {
     }
     pub fn avail_pct(&self) -> f64 {
         pct(self.mem.avail as f64, self.mem.total as f64)
+    }
+    /// RAM in use, as Task Manager shows it.
+    pub fn ram_pct(&self) -> f64 {
+        100.0 - self.avail_pct()
     }
     pub fn worst_disk(&self) -> Option<&Disk> {
         self.disks.iter().max_by(|a, b| disk_score(a).total_cmp(&disk_score(b)))
@@ -115,6 +132,9 @@ pub struct Proc {
     pub context: Option<String>,
     /// % of whole machine.
     pub cpu: f64,
+    /// RAM only this process uses: Task Manager's "Memory".
+    pub ram: u64,
+    /// Committed memory, in RAM or not.
     pub private: u64,
     pub ws: u64,
     pub io_read: f64,
@@ -149,6 +169,8 @@ pub enum Res {
     Faults,
     Handles,
     Net,
+    /// Committed memory. Not a list of its own; it names who fills the commit limit.
+    Commit,
 }
 
 impl Res {
@@ -163,17 +185,19 @@ impl Res {
             Res::Faults => "faults",
             Res::Handles => "handles",
             Res::Net => "net",
+            Res::Commit => "commit",
         }
     }
     pub fn title(self) -> &'static str {
         match self {
             Res::Cpu => "CPU",
-            Res::Memory => "Memory (private commit)",
+            Res::Memory => "RAM",
             Res::Io => "Disk & file I/O",
             Res::Gpu => "GPU",
             Res::Faults => "Hard page faults",
             Res::Handles => "Handles",
             Res::Net => "TCP connections",
+            Res::Commit => "Committed memory",
         }
     }
     pub fn parse(s: &str) -> Option<Res> {
@@ -182,7 +206,8 @@ impl Res {
     pub fn of_proc(self, p: &Proc) -> f64 {
         match self {
             Res::Cpu => p.cpu,
-            Res::Memory => p.private as f64,
+            Res::Memory => p.ram as f64,
+            Res::Commit => p.private as f64,
             Res::Io => p.io(),
             Res::Gpu => p.gpu,
             Res::Faults => p.faults,
@@ -193,7 +218,8 @@ impl Res {
     pub fn of_group(self, g: &Group) -> f64 {
         match self {
             Res::Cpu => g.cpu,
-            Res::Memory => g.private as f64,
+            Res::Memory => g.ram as f64,
+            Res::Commit => g.private as f64,
             Res::Io => g.io,
             Res::Gpu => g.gpu,
             Res::Faults => g.faults,
@@ -204,7 +230,7 @@ impl Res {
     pub fn fmt(self, v: f64) -> String {
         match self {
             Res::Cpu | Res::Gpu => format!("{v:.1}%"),
-            Res::Memory => bytes(v),
+            Res::Memory | Res::Commit => bytes(v),
             Res::Io => format!("{}/s", bytes(v)),
             Res::Faults => format!("{v:.0}/s"),
             Res::Handles | Res::Net => format!("{v:.0}"),
@@ -245,6 +271,7 @@ pub struct Group {
     pub kind: &'static str,
     pub count: usize,
     pub cpu: f64,
+    pub ram: u64,
     pub private: u64,
     pub ws: u64,
     pub io: f64,
@@ -322,16 +349,23 @@ pub fn pct(a: f64, b: f64) -> f64 {
 }
 
 pub fn bytes(v: f64) -> String {
-    let a = v.abs();
-    if a >= 1024.0 * 1024.0 * 1024.0 {
-        format!("{:.1} GB", v / 1024.0 / 1024.0 / 1024.0)
-    } else if a >= 1024.0 * 1024.0 {
-        format!("{:.0} MB", v / 1024.0 / 1024.0)
-    } else if a >= 1024.0 {
-        format!("{:.0} KB", v / 1024.0)
-    } else {
-        format!("{v:.0} B")
+    let (n, unit) = amount(v, 1);
+    format!("{n} {unit}")
+}
+
+/// One decimal (or none), and none once there are three digits before it.
+pub fn short(v: f64, decimals: u8) -> String {
+    if decimals == 0 || v.abs() >= 99.95 { format!("{v:.0}") } else { format!("{v:.1}") }
+}
+
+/// A number of bytes and its unit: never more than three digits.
+pub fn amount(v: f64, decimals: u8) -> (String, &'static str) {
+    let (mut v, mut unit) = (v, 0);
+    while v.abs() >= 999.5 && unit < 4 {
+        v /= 1024.0;
+        unit += 1;
     }
+    (short(v, if unit == 0 { 0 } else { decimals }), ["B", "KB", "MB", "GB", "TB"][unit])
 }
 
 pub fn now_ms() -> u64 {

@@ -1,29 +1,59 @@
-/* Sentio themes. The aurora mark and the four state colours never change with the
-   theme, so a glance means the same thing everywhere. */
+/* Sentio themes. The aurora mark never changes, and the four state colours keep their hue
+   (light themes use deeper shades of them), so a glance means the same thing everywhere.
+
+   One block is one theme, read by the web pages and by the native popup and widget. Besides
+   colours a theme may set: --wash, how much of its own colour covers the desktop behind;
+   --round, a factor for every corner; --edge, an outline around each panel; --face, sans,
+   mono or serif (pair it with --sans, which the pages use). */
 :root{--calm:#3EE6B0;--busy:#FFD166;--strained:#FF9F43;--critical:#FF4D6D;--ice:#6BE4FF;--iris:#8C7BFF;--orchid:#E07BFF;
   --mono:'JetBrains Mono',ui-monospace,'Cascadia Mono',Consolas,monospace;--sans:Inter,'Segoe UI Variable Text','Segoe UI',system-ui,sans-serif;
-  --ease:cubic-bezier(.2,.8,.2,1)}
-html[data-theme=night]{--bg:#07070D;--panel:#12121D;--line:#26263A;--text:#F5F5FB;--dim:#A4A6C2;--accent:#8C7BFF;
+  --ease:cubic-bezier(.2,.8,.2,1);--round:1}
+html[data-theme=night]{--name:'Sentio Night';--bg:#07070D;--panel:#12121D;--line:#26263A;--text:#F5F5FB;--dim:#A4A6C2;--accent:#8C7BFF;
   --glass:rgba(20,18,36,.55);--tile:rgba(255,255,255,.06);--tile-hover:rgba(255,255,255,.1);--track:rgba(255,255,255,.1);--rim:rgba(255,255,255,.16);--rim-top:rgba(255,255,255,.3);
   --insight:rgba(140,123,255,.12);--glowA:rgba(107,228,255,.30);--glowB:rgba(224,123,255,.26);--sheen:rgba(255,255,255,.14);color-scheme:dark}
-html[data-theme=day]{--bg:#ECECF5;--panel:#FFFFFF;--line:#DCDCE8;--text:#0E0E18;--dim:#55576F;--accent:#5B47F0;
+html[data-theme=day]{--calm:#0B8F63;--busy:#A86F00;--strained:#D2560A;--critical:#D11A45;--name:'Sentio Day';--wash:.66;--bg:#ECECF5;--panel:#FFFFFF;--line:#DCDCE8;--text:#0E0E18;--dim:#55576F;--accent:#5B47F0;
   --glass:rgba(250,250,255,.62);--tile:rgba(14,14,24,.05);--tile-hover:rgba(14,14,24,.09);--track:rgba(14,14,24,.1);--rim:rgba(14,14,24,.12);--rim-top:rgba(255,255,255,.95);
   --insight:rgba(91,71,240,.08);--glowA:rgba(107,228,255,.42);--glowB:rgba(224,123,255,.36);--sheen:rgba(255,255,255,.6);color-scheme:light}
-html[data-theme=tokyo]{--bg:#16161E;--panel:#1A1B26;--line:#292E42;--text:#C0CAF5;--dim:#7A82AE;--accent:#7AA2F7;
+html[data-theme=tokyo]{--name:'Tokyo Night';--wash:.66;--bg:#16161E;--panel:#1A1B26;--line:#292E42;--text:#C0CAF5;--dim:#7A82AE;--accent:#7AA2F7;
   --glass:rgba(26,27,38,.6);--tile:rgba(122,162,247,.08);--tile-hover:rgba(122,162,247,.14);--track:rgba(122,162,247,.15);--rim:rgba(122,162,247,.22);--rim-top:rgba(192,202,245,.25);
   --insight:rgba(187,154,247,.12);--glowA:rgba(122,162,247,.30);--glowB:rgba(187,154,247,.26);--sheen:rgba(192,202,245,.12);color-scheme:dark}
-html[data-theme=mocha]{--bg:#11111B;--panel:#1E1E2E;--line:#313244;--text:#CDD6F4;--dim:#9399B2;--accent:#CBA6F7;
+html[data-theme=mocha]{--name:'Catppuccin Mocha';--wash:.66;--bg:#11111B;--panel:#1E1E2E;--line:#313244;--text:#CDD6F4;--dim:#9399B2;--accent:#CBA6F7;
   --glass:rgba(30,30,46,.6);--tile:rgba(205,214,244,.06);--tile-hover:rgba(205,214,244,.1);--track:rgba(205,214,244,.12);--rim:rgba(203,166,247,.22);--rim-top:rgba(205,214,244,.25);
   --insight:rgba(203,166,247,.12);--glowA:rgba(137,180,250,.28);--glowB:rgba(245,194,231,.24);--sheen:rgba(205,214,244,.12);color-scheme:dark}
-html[data-theme=dracula]{--bg:#191A21;--panel:#282A36;--line:#44475A;--text:#F8F8F2;--dim:#A3A7C4;--accent:#BD93F9;
+html[data-theme=dracula]{--name:'Dracula';--wash:.66;--bg:#191A21;--panel:#282A36;--line:#44475A;--text:#F8F8F2;--dim:#A3A7C4;--accent:#BD93F9;
   --glass:rgba(40,42,54,.6);--tile:rgba(248,248,242,.06);--tile-hover:rgba(248,248,242,.1);--track:rgba(248,248,242,.12);--rim:rgba(189,147,249,.24);--rim-top:rgba(248,248,242,.22);
   --insight:rgba(189,147,249,.14);--glowA:rgba(139,233,253,.24);--glowB:rgba(255,121,198,.24);--sheen:rgba(248,248,242,.12);color-scheme:dark}
-html[data-theme=nord]{--bg:#242933;--panel:#2E3440;--line:#3B4252;--text:#ECEFF4;--dim:#A8B1C2;--accent:#88C0D0;
+html[data-theme=nord]{--name:'Nord';--wash:.66;--bg:#242933;--panel:#2E3440;--line:#3B4252;--text:#ECEFF4;--dim:#A8B1C2;--accent:#88C0D0;
   --glass:rgba(46,52,64,.6);--tile:rgba(236,239,244,.06);--tile-hover:rgba(236,239,244,.1);--track:rgba(236,239,244,.12);--rim:rgba(136,192,208,.24);--rim-top:rgba(236,239,244,.24);
   --insight:rgba(129,161,193,.16);--glowA:rgba(136,192,208,.28);--glowB:rgba(180,142,173,.24);--sheen:rgba(236,239,244,.12);color-scheme:dark}
-html[data-theme=github]{--bg:#010409;--panel:#0D1117;--line:#21262D;--text:#E6EDF3;--dim:#9198A1;--accent:#388BFD;
+html[data-theme=github]{--name:'GitHub Dark';--wash:.66;--bg:#010409;--panel:#0D1117;--line:#21262D;--text:#E6EDF3;--dim:#9198A1;--accent:#388BFD;
   --glass:rgba(13,17,23,.66);--tile:rgba(240,246,252,.05);--tile-hover:rgba(240,246,252,.09);--track:rgba(240,246,252,.1);--rim:rgba(240,246,252,.14);--rim-top:rgba(240,246,252,.2);
   --insight:rgba(56,139,253,.12);--glowA:rgba(56,139,253,.24);--glowB:rgba(163,113,247,.22);--sheen:rgba(240,246,252,.1);color-scheme:dark}
+/* themes that change more than the palette */
+html[data-theme=terminal]{--name:'Terminal';--wash:.93;--round:0;--edge:1;--face:mono;--sans:'Cascadia Mono',Consolas,monospace;--bg:#020803;--panel:#061208;--line:#12391B;--text:#8CFFA6;--dim:#4FB56A;--accent:#39FF6E;
+  --glass:rgba(2,8,3,.93);--tile:rgba(57,255,110,0.04);--tile-hover:rgba(57,255,110,0.13);--track:rgba(57,255,110,0.16);--rim:rgba(57,255,110,0.42);--rim-top:rgba(57,255,110,0.42);
+  --insight:rgba(57,255,110,0.13);--glowA:rgba(57,255,110,.10);--glowB:rgba(57,255,110,.06);--sheen:rgba(57,255,110,0.08);color-scheme:dark}
+html[data-theme=contrast]{--name:'High Contrast';--wash:1;--round:.35;--edge:1;--bg:#000000;--panel:#000000;--line:#FFFFFF;--text:#FFFFFF;--dim:#D6D6D6;--accent:#FFE600;
+  --glass:rgba(0,0,0,1);--tile:rgba(255,255,255,0.02);--tile-hover:rgba(255,255,255,0.2);--track:rgba(255,255,255,0.3);--rim:rgba(255,255,255,0.85);--rim-top:rgba(255,255,255,0.85);
+  --insight:rgba(255,230,0,0.1);--glowA:rgba(0,0,0,.01);--glowB:rgba(0,0,0,.01);--sheen:rgba(255,255,255,0.08);color-scheme:dark}
+html[data-theme=graphite]{--name:'Graphite';--wash:.9;--round:.55;--bg:#1C1C1C;--panel:#262626;--line:#3A3A3A;--text:#EDEDED;--dim:#9C9C9C;--accent:#EDEDED;
+  --glass:rgba(28,28,28,.9);--tile:rgba(255,255,255,0.06);--tile-hover:rgba(255,255,255,0.12);--track:rgba(255,255,255,0.14);--rim:rgba(255,255,255,0.12);--rim-top:rgba(255,255,255,0.16);
+  --insight:rgba(237,237,237,0.05);--glowA:rgba(255,255,255,.05);--glowB:rgba(255,255,255,.03);--sheen:rgba(255,255,255,0.08);color-scheme:dark}
+html[data-theme=ember]{--name:'Ember';--wash:.78;--bg:#1C0B05;--panel:#2A130A;--line:#4D2616;--text:#FFE8D6;--dim:#D09A7C;--accent:#FF7A2F;
+  --glass:rgba(28,11,5,.78);--tile:rgba(255,170,110,0.07);--tile-hover:rgba(255,170,110,0.13);--track:rgba(255,170,110,0.15);--rim:rgba(255,170,110,0.2);--rim-top:rgba(255,170,110,0.3);
+  --insight:rgba(255,122,47,0.13);--glowA:rgba(255,98,30,.42);--glowB:rgba(255,190,60,.24);--sheen:rgba(255,170,110,0.08);color-scheme:dark}
+html[data-theme=abyss]{--name:'Abyss';--wash:.78;--round:1.35;--bg:#001A22;--panel:#04262F;--line:#0E4450;--text:#D4FBFF;--dim:#74B4BD;--accent:#14D9C4;
+  --glass:rgba(0,26,34,.78);--tile:rgba(120,240,240,0.07);--tile-hover:rgba(120,240,240,0.13);--track:rgba(120,240,240,0.15);--rim:rgba(120,240,240,0.2);--rim-top:rgba(120,240,240,0.3);
+  --insight:rgba(20,217,196,0.13);--glowA:rgba(0,200,220,.34);--glowB:rgba(0,90,200,.34);--sheen:rgba(120,240,240,0.08);color-scheme:dark}
+html[data-theme=neon]{--name:'Neon';--wash:.7;--bg:#1B0338;--panel:#280A4C;--line:#4F1D85;--text:#FFF0FF;--dim:#C49BE8;--accent:#FF3CAC;
+  --glass:rgba(27,3,56,.7);--tile:rgba(255,120,220,0.09);--tile-hover:rgba(255,120,220,0.17);--track:rgba(255,120,220,0.18);--rim:rgba(255,120,220,0.4);--rim-top:rgba(255,120,220,0.5);
+  --insight:rgba(255,60,172,0.13);--glowA:rgba(255,40,170,.50);--glowB:rgba(0,220,255,.40);--sheen:rgba(255,120,220,0.08);color-scheme:dark}
+html[data-theme=paper]{--name:'Paper';--wash:.95;--round:.3;--edge:1;--face:serif;--sans:Cambria,Georgia,serif;--calm:#0B8F63;--busy:#A86F00;--strained:#D2560A;--critical:#D11A45;--bg:#F5EDDC;--panel:#FFFAF0;--line:#DDD0B6;--text:#2A2015;--dim:#7A6A52;--accent:#A8431F;
+  --glass:rgba(245,237,220,.95);--tile:rgba(60,40,15,0.035);--tile-hover:rgba(60,40,15,0.09);--track:rgba(60,40,15,0.13);--rim:rgba(60,40,15,0.2);--rim-top:rgba(255,255,255,.9);
+  --insight:rgba(168,67,31,0.07);--glowA:rgba(255,255,255,.35);--glowB:rgba(214,180,120,.25);--sheen:rgba(255,255,255,.5);color-scheme:light}
+html[data-theme=sakura]{--name:'Sakura';--wash:.72;--round:1.4;--calm:#0B8F63;--busy:#A86F00;--strained:#D2560A;--critical:#D11A45;--bg:#FFE3EC;--panel:#FFF5F8;--line:#F5C3D3;--text:#451426;--dim:#96576C;--accent:#D92B6E;
+  --glass:rgba(255,227,236,.72);--tile:rgba(160,30,80,0.07);--tile-hover:rgba(160,30,80,0.13);--track:rgba(160,30,80,0.14);--rim:rgba(160,30,80,0.2);--rim-top:rgba(255,255,255,.9);
+  --insight:rgba(217,43,110,0.09);--glowA:rgba(255,150,190,.55);--glowB:rgba(255,205,150,.45);--sheen:rgba(255,255,255,.5);color-scheme:light}
 html[data-motion=off] *,html[data-motion=off] *::before,html[data-motion=off] *::after{animation:none!important;transition:none!important}
 /* Reduced, the default, leaves nothing moving once it has settled: a running animation
    makes WebView2 redraw every frame, which cost most of a CPU core while the popup was open. */

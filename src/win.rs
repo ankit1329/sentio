@@ -96,6 +96,8 @@ pub struct ProcRaw {
     /// user + kernel, 100 ns units.
     pub cpu_time: i64,
     pub working_set: u64,
+    /// The part of the working set no other process shares.
+    pub working_set_private: u64,
     /// Private commit (what counts against the commit limit).
     pub private_bytes: u64,
     pub hard_faults: u32,
@@ -175,6 +177,7 @@ impl ProcessSnapshotter {
                     create_time: p.create_time,
                     cpu_time: p.user_time + p.kernel_time,
                     working_set: p.working_set_size as u64,
+                    working_set_private: p.working_set_private_size.max(0) as u64,
                     private_bytes: p.pagefile_usage as u64,
                     hard_faults: p.hard_fault_count,
                     io_read: p.read_transfer_count.max(0) as u64,
@@ -576,6 +579,44 @@ pub fn power() -> (bool, Option<u8>) {
     (s.ACLineStatus != 0, battery)
 }
 
+/// (watts in or out of the battery, seconds left on it), as far as it reports them.
+pub fn battery_flow() -> (Option<f64>, Option<u64>) {
+    use windows_sys::Win32::System::Power::{CallNtPowerInformation, SystemBatteryState, SYSTEM_BATTERY_STATE};
+    let mut b = SYSTEM_BATTERY_STATE::default();
+    let rc = unsafe { CallNtPowerInformation(SystemBatteryState, std::ptr::null(), 0, &mut b as *mut _ as *mut _, size_of::<SYSTEM_BATTERY_STATE>() as u32) };
+    if rc != 0 || b.BatteryPresent == 0 {
+        return (None, None);
+    }
+    // milliwatts, negative while it drains
+    let rate = b.Rate as i32;
+    let watts = (rate != i32::MIN).then(|| rate.unsigned_abs() as f64 / 1000.0).filter(|w| *w < 1000.0);
+    let left = (b.Discharging != 0 && b.EstimatedTime != u32::MAX).then_some(b.EstimatedTime as u64);
+    (watts, left)
+}
+
+/// The hottest drive that reports a temperature. Needs no rights: the drive is only asked, not opened to read.
+pub fn drive_temp() -> Option<f64> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows_sys::Win32::System::Ioctl::{StorageDeviceTemperatureProperty, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_PROPERTY_QUERY, STORAGE_TEMPERATURE_DATA_DESCRIPTOR};
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    let one = |i: u32| unsafe {
+        let drive = CreateFileW(wide(&format!(r"\\.\PhysicalDrive{i}")).as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, null_mut());
+        if drive == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let query = STORAGE_PROPERTY_QUERY { PropertyId: StorageDeviceTemperatureProperty, ..Default::default() };
+        // room for several sensors after the first
+        let mut out = [0u64; 64];
+        let mut n = 0u32;
+        let ok = DeviceIoControl(drive, IOCTL_STORAGE_QUERY_PROPERTY, &query as *const _ as *const _, size_of::<STORAGE_PROPERTY_QUERY>() as u32, out.as_mut_ptr() as *mut _, size_of_val(&out) as u32, &mut n, null_mut());
+        CloseHandle(drive);
+        let d = &*(out.as_ptr() as *const STORAGE_TEMPERATURE_DATA_DESCRIPTOR);
+        (ok != 0 && n as usize >= size_of::<STORAGE_TEMPERATURE_DATA_DESCRIPTOR>() && d.InfoCount > 0).then_some(d.TemperatureInfo[0].Temperature as f64)
+    };
+    (0..4).filter_map(one).filter(|c| (1.0..150.0).contains(c)).reduce(f64::max)
+}
+
 /// Fixed volumes as (mount, free bytes, total bytes).
 pub fn volumes() -> Vec<(String, u64, u64)> {
     let mask = unsafe { GetLogicalDrives() };
@@ -614,6 +655,31 @@ pub fn uptime_secs() -> u64 {
 pub fn filetime_to_unix(ft: i64) -> u64 {
     // 100 ns intervals since 1601-01-01 -> seconds since 1970-01-01
     ((ft / 10_000_000) - 11_644_473_600).max(0) as u64
+}
+
+// ---------------------------------------------------------------- hardware
+
+/// The processor's base clock in MHz.
+pub fn base_mhz() -> f64 {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD};
+    let (key, val) = (wide(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"), wide("~MHz"));
+    let (mut mhz, mut size) = (0u32, 4u32);
+    unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), val.as_ptr(), RRF_RT_REG_DWORD, null_mut(), &mut mhz as *mut u32 as *mut _, &mut size) };
+    mhz as f64
+}
+
+/// Memory on the largest graphics card; 0 when graphics are part of the processor.
+pub fn card_memory() -> u64 {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_QWORD};
+    let val = wide("HardwareInformation.qwMemorySize");
+    let one = |i: u32| {
+        let key = wide(&format!(r"SYSTEM\CurrentControlSet\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\{i:04}"));
+        let (mut bytes, mut size) = (0u64, 8u32);
+        let rc = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key.as_ptr(), val.as_ptr(), RRF_RT_REG_QWORD, null_mut(), &mut bytes as *mut u64 as *mut _, &mut size) };
+        if rc == 0 { bytes } else { 0 }
+    };
+    // Built-in graphics may report a sliver of their own; a real card has far more.
+    (0..10).map(one).max().filter(|b| *b >= 1 << 30).unwrap_or(0)
 }
 
 // ---------------------------------------------------------------- autostart

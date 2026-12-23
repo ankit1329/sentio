@@ -18,16 +18,10 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::ai::{self, Insight, INSIGHT_SYSTEM};
-use crate::config::{price, Config};
+use crate::config::Config;
 use crate::engine::Shared;
 use crate::model::Mode;
-
-pub const MATRIX: &[(&str, &str)] = &[
-    ("claude-haiku-5-5", "low"),
-    ("claude-haiku-5-5", "medium"),
-    ("claude-sonnet-5-5", "low"),
-    ("claude-opus-5-5", "low"),
-];
+use crate::provider;
 
 struct Scenario {
     name: &'static str,
@@ -82,9 +76,9 @@ fn scenarios(shared: &Shared) -> Vec<Scenario> {
     let hog = top_name(&mem_ctx, "memory").unwrap_or_else(|| "Chrome".into());
     let mut crit = overall.clone();
     crit["now"]["commit_pct"] = json!(97.4);
-    crit["now"]["headline"] = json!(format!("Memory 97% committed · {hog}"));
+    crit["now"]["headline"] = json!(format!("97.4% of memory committed · {hog}"));
     crit["findings"] = json!([{
-        "level": "crit", "title": "Commit charge at 97% of limit",
+        "level": "crit", "title": "Committed memory at 97.4% of its limit",
         "detail": "At 100% allocations fail: builds and node processes crash with out-of-memory even if RAM looks free.",
         "culprits": [format!("{hog} (top memory user)")], "active_min": 3
     }]);
@@ -93,7 +87,7 @@ fn scenarios(shared: &Shared) -> Vec<Scenario> {
     let mut calm = overall;
     calm["now"]["cpu_pct"] = json!(6.0);
     calm["now"]["commit_pct"] = json!(31.0);
-    calm["now"]["headline"] = json!("Calm · CPU 6% · memory 31% committed");
+    calm["now"]["headline"] = json!("Calm · CPU 6.0% · RAM 38.0%");
     calm["findings"] = json!([]);
     calm["trend_10min"] = Value::Null;
     v.push(Scenario { name: "synthetic · all calm", ctx: calm, expect_act: Some(false), culprit: None });
@@ -157,17 +151,19 @@ pub fn estimate(shared: &Shared) -> Value {
     let sc = scenarios(shared);
     let in_tokens: f64 = sc.iter().map(|s| (s.ctx.to_string().len() + INSIGHT_SYSTEM.len()) as f64 / 3.5 + 600.0).sum();
     let mut total = 0.0;
-    let rows: Vec<Value> = MATRIX
+    let p = provider::get(&shared.ai.cfg().provider);
+    let rows: Vec<Value> = p
+        .candidates
         .iter()
         .map(|(m, e)| {
             let out = if *e == "low" { 700.0 } else { 1600.0 } * sc.len() as f64;
-            let (pi, po) = price(m);
+            let (pi, po) = p.price(m);
             let usd = (in_tokens * pi + out * po) / 1e6;
             total += usd;
             json!({"model": m, "effort": e, "usd": (usd * 1000.0).round() / 1000.0})
         })
         .collect();
-    json!({"calls": sc.len() * MATRIX.len(), "scenarios": sc.iter().map(|s| s.name).collect::<Vec<_>>(), "candidates": rows, "estimate_usd": (total * 1.5 * 100.0).round() / 100.0})
+    json!({"calls": sc.len() * p.candidates.len(), "scenarios": sc.iter().map(|s| s.name).collect::<Vec<_>>(), "candidates": rows, "estimate_usd": (total * 1.5 * 100.0).round() / 100.0})
 }
 
 /// Runs the check (blocking; candidates run in parallel). `apply` makes the pick the default.
@@ -175,8 +171,9 @@ pub fn run(shared: &Arc<Shared>, apply: bool) -> Result<Value, String> {
     if !shared.ai.cfg().enabled {
         return Err("AI is off in Settings.".into());
     }
-    if !ai::has_credentials() {
-        return Err(ai::NO_CREDENTIALS.into());
+    let p = provider::get(&shared.ai.cfg().provider);
+    if !p.has_credentials() {
+        return Err(p.no_credentials());
     }
     let est = estimate(shared);
     let status = shared.ai.status();
@@ -185,7 +182,8 @@ pub fn run(shared: &Arc<Shared>, apply: bool) -> Result<Value, String> {
         return Err(format!("The check needs about ${} but only ${:.2} of this month's AI budget is left. Raise the budget in Settings.", est["estimate_usd"], left));
     }
     let sc = Arc::new(scenarios(shared));
-    let handles: Vec<_> = MATRIX
+    let handles: Vec<_> = p
+        .candidates
         .iter()
         .map(|(model, effort)| {
             let sc = sc.clone();
@@ -195,7 +193,7 @@ pub fn run(shared: &Arc<Shared>, apply: bool) -> Result<Value, String> {
                 let mut cases = Vec::new();
                 for s in sc.iter() {
                     let t0 = Instant::now();
-                    let res = ai::call::<Insight>(&model, &effort, INSIGHT_SYSTEM, s.ctx.to_string());
+                    let res = provider::call::<Insight>(p, &model, &effort, INSIGHT_SYSTEM, s.ctx.to_string());
                     let secs = (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0;
                     cases.push(match res {
                         Ok((ins, spend)) => {
@@ -271,7 +269,7 @@ pub fn cli(cfg: &Config, yes: bool, apply: bool) -> i32 {
     let est: Value = crate::http(cfg, "POST", "/api/ai/check", Some(&json!({"confirm": false}).to_string()))
         .and_then(|b| serde_json::from_str(&b).ok())
         .unwrap_or(Value::Null);
-    println!("Model check: {} calls ({} scenarios × {} candidates), about ${}", est["calls"], est["scenarios"].as_array().map(|a| a.len()).unwrap_or(0), MATRIX.len(), est["estimate_usd"]);
+    println!("Model check: {} calls ({} scenarios × {} candidates), about ${}", est["calls"], est["scenarios"].as_array().map_or(0, Vec::len), est["candidates"].as_array().map_or(0, Vec::len), est["estimate_usd"]);
     if !yes {
         println!("Run it with: sentio ai-check --yes [--apply]");
         return 0;

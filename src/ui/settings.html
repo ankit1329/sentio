@@ -7,7 +7,7 @@
 <link rel="icon" href="/favicon.svg">
 <link rel="stylesheet" href="/themes.css">
 <style>
-*{box-sizing:border-box}
+*{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);font:14px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
 .glow{position:fixed;border-radius:50%;filter:blur(60px);pointer-events:none;z-index:0}
 .g1{width:520px;height:520px;left:-160px;top:-200px;background:var(--glowA)}.g2{width:600px;height:600px;right:-200px;bottom:-240px;background:var(--glowB)}
@@ -16,30 +16,73 @@ body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);font:14px/
 .top{display:flex;align-items:center;gap:14px}
 .top svg{width:40px;height:40px}
 h1{margin:0;font-size:30px;font-weight:650;letter-spacing:-.02em}
-.top a{margin-left:auto;color:var(--dim);text-decoration:none;font-size:13px;padding:8px 12px;border-radius:10px;border:1px solid var(--rim)}
+.top a{margin-left:auto;color:var(--dim);text-decoration:none;font-size:13px;padding:8px 12px;border-radius:calc(10px*var(--round));border:1px solid var(--rim)}
 .top a:hover{color:var(--text);background:var(--tile)}
-section{background:var(--glass);backdrop-filter:blur(24px) saturate(160%);-webkit-backdrop-filter:blur(24px) saturate(160%);border-radius:22px;box-shadow:inset 0 1px 0 var(--rim-top),inset 0 0 0 1px var(--rim),0 24px 60px rgba(0,0,0,.25);padding:22px 24px;display:flex;flex-direction:column;gap:16px}
+section{background:var(--glass);backdrop-filter:blur(24px) saturate(160%);-webkit-backdrop-filter:blur(24px) saturate(160%);border-radius:calc(22px*var(--round));box-shadow:inset 0 1px 0 var(--rim-top),inset 0 0 0 1px var(--rim),0 24px 60px rgba(0,0,0,.25);padding:22px 24px;display:flex;flex-direction:column;gap:16px}
 h2{margin:0;font-size:17px;font-weight:650}
 .hint{color:var(--dim);font-size:13px;margin:-8px 0 0}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px 20px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px 20px;align-items:start}
 label.f{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:500}
 label.f span.h{color:var(--dim);font-weight:400;font-size:12px}
-input[type=text],input[type=number],input[type=time],select{min-height:40px;padding:0 12px;border-radius:11px;border:1px solid var(--rim);background:var(--tile);color:var(--text);font:inherit}
+input[type=text],input[type=number],input[type=time],select{min-height:40px;padding:0 12px;border-radius:calc(11px*var(--round));border:1px solid var(--rim);background:var(--tile);color:var(--text);font:inherit}
 input:focus,select:focus{outline:2px solid var(--accent);outline-offset:1px}
 label.t{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;font-size:13px;font-weight:500}
 label.t span.h{display:block;color:var(--dim);font-weight:400;font-size:12px}
-.sw{appearance:none;width:44px;height:26px;border-radius:13px;background:var(--track);position:relative;cursor:pointer;flex-shrink:0;transition:background .2s var(--ease)}
+.sw{appearance:none;width:44px;height:26px;border-radius:calc(13px*var(--round));background:var(--track);position:relative;cursor:pointer;flex-shrink:0;transition:background .2s var(--ease)}
 .sw::after{content:'';position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform .2s var(--ease)}
-.sw:checked{background:var(--accent)}.sw:checked::after{transform:translateX(18px)}
+.sw:checked{background:var(--accent)}.sw:checked::after{transform:translateX(18px);background:var(--bg)}
 .sw:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.themes{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:10px}
-.th{border-radius:14px;border:1px solid var(--rim);background:var(--tile);padding:10px;cursor:pointer;display:flex;flex-direction:column;gap:8px;font-size:12.5px;font-weight:500;color:var(--text);text-align:left;min-height:44px}
-.th.on{outline:2px solid var(--accent);outline-offset:1px}
-.th .sw3{height:34px;border-radius:9px;display:flex;overflow:hidden}.th .sw3 i{flex:1}
+.themes{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px}
+/* a small popup in the theme's own colours, corners and type */
+.th{padding:0;border:0;background:none;cursor:pointer;display:flex;flex-direction:column;gap:6px;font:500 12.5px var(--sans);color:var(--text);text-align:left}
+.th .mini{display:flex;flex-direction:column;gap:7px;padding:10px;border-radius:calc(14px*var(--round));border:1px solid var(--rim);background:radial-gradient(90px 60px at 0 0,var(--glowA),transparent),radial-gradient(110px 70px at 100% 100%,var(--glowB),transparent),var(--bg);color:var(--text);font:600 12px var(--sans)}
+.th .mini .ln{display:flex;align-items:center;gap:6px}.th .mini .ln i{width:8px;height:8px;border-radius:50%;background:var(--calm)}
+.th .mini .ln b{margin-left:auto;width:22px;height:8px;border-radius:calc(4px*var(--round));background:var(--accent)}
+.th .mini .tl{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}
+.th .mini .tl span{padding:5px 6px;border-radius:calc(8px*var(--round));background:var(--tile);box-shadow:inset 0 0 0 calc(var(--edge,0)*1px) var(--rim);font-size:12px;line-height:1.15}
+.th .mini .tl small{display:block;color:var(--dim);font-size:9px;font-weight:400}
+.th.on .mini,.dz.on .stage{outline:2px solid var(--accent);outline-offset:2px}
+.th:focus-visible,.dz:focus-visible{outline:2px solid var(--accent);outline-offset:4px;border-radius:6px}
+h3{margin:6px 0 -4px;font-size:13.5px;font-weight:650}
+.designs{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.dz{padding:0;border:0;background:none;cursor:pointer;color:var(--text);text-align:left;font:500 13px var(--sans);display:flex;flex-direction:column;gap:6px}
+.dz span.h{color:var(--dim);font-weight:400;font-size:12px}
+.stage{height:92px;display:flex;align-items:center;justify-content:center;overflow:hidden;border-radius:calc(12px*var(--round));border:1px solid var(--rim);background:linear-gradient(135deg,#27406b,#5b4a86 55%,#2c6f79)}
+.stage img{max-width:94%;max-height:92%;object-fit:contain}
+#deskPreview{position:relative;height:230px;border-radius:calc(14px*var(--round));overflow:hidden;border:1px solid var(--rim);background:linear-gradient(135deg,#27406b,#5b4a86 55%,#2c6f79)}
+#deskPreview .free{position:absolute;inset:0 0 48px;display:flex;align-items:center;justify-content:center}
+#deskPreview .tb{position:absolute;left:0;right:0;bottom:0;height:48px;display:flex;align-items:center;justify-content:flex-end;padding-right:110px}
+#deskPreview .tb::after{content:'14:32';position:absolute;right:16px;font:12px 'Segoe UI',sans-serif}
+#deskPreview .tb.dark{background:#1c1c20;color:#eee}#deskPreview .tb.light{background:#eef1f6;color:#222}
+#deskPreview .tb.light::after{color:#222}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+/* choosing stats: the chosen ones in order on top, everything there is below */
+.pick{display:flex;flex-direction:column;gap:10px;font-size:13px}
+.pick .bar2{display:flex;align-items:baseline;gap:12px;font-weight:500}.pick .bar2 .h{color:var(--dim);font-weight:400;font-size:12px;flex:1}
+.link{border:0;background:none;padding:4px 2px;color:var(--accent);font:500 12px var(--sans);cursor:pointer}.link:hover{text-decoration:underline}
+.pick svg{width:15px;height:15px;flex-shrink:0}
+.mine{display:flex;flex-wrap:wrap;gap:6px;list-style:none;margin:0;padding:10px;border-radius:calc(14px*var(--round));border:1px dashed var(--rim);min-height:54px}
+.mine li{display:flex;align-items:center;gap:7px;min-height:32px;padding:0 4px 0 10px;border-radius:calc(16px*var(--round));background:var(--tile-hover);box-shadow:inset 0 0 0 1px var(--rim);cursor:grab;user-select:none;touch-action:none}
+.mine li.drag{opacity:.4}.mine li.before{box-shadow:-3px 0 0 var(--accent),inset 0 0 0 1px var(--rim)}.mine li.after{box-shadow:3px 0 0 var(--accent),inset 0 0 0 1px var(--rim)}
+.mine button{border:0;background:none;color:var(--dim);cursor:pointer;width:24px;height:24px;border-radius:50%;font-size:14px;line-height:1}.mine button:hover{color:var(--text);background:var(--track)}
+.all{display:grid;grid-template-columns:max-content 1fr;gap:8px 14px;align-items:center}
+.all>span{color:var(--dim)}.all>div{display:flex;flex-wrap:wrap;gap:6px}
+.st{display:flex;align-items:center;gap:7px;min-height:32px;padding:0 11px;border-radius:calc(16px*var(--round));border:1px solid var(--rim);background:none;color:var(--dim);font:13px var(--sans);cursor:pointer}
+.st:hover{background:var(--tile);color:var(--text)}.st[aria-pressed=true]{background:var(--tile);border-color:var(--accent);color:var(--text)}
+.st small{font-size:11px;opacity:.8}
+.mine li:focus-visible,.st:focus-visible,.link:focus-visible,.mine button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) 270px;gap:24px;align-items:start}@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.shot{padding:14px;border-radius:calc(14px*var(--round));background:linear-gradient(135deg,#27406b,#5b4a86 55%,#2c6f79)}
+.shot img{display:block;width:100%;border-radius:calc(8px*var(--round))}
+.chips label{display:flex;gap:7px;align-items:center;min-height:36px;padding:0 13px;border-radius:calc(18px*var(--round));border:1px solid var(--rim);background:var(--tile);cursor:pointer;font-size:13px}
+.chips input{accent-color:var(--accent)}
+input[type=range]{accent-color:var(--accent);width:100%;min-height:30px;margin:0}
+label.f output{float:right;color:var(--dim);font-weight:400}
+.off{opacity:.45}
 .money{font:600 22px var(--mono)}
-.btn{min-height:42px;padding:0 18px;border-radius:12px;border:1px solid var(--rim);background:var(--tile);color:var(--text);font:600 14px var(--sans);cursor:pointer}
+.btn{min-height:42px;padding:0 18px;border-radius:calc(12px*var(--round));border:1px solid var(--rim);background:var(--tile);color:var(--text);font:600 14px var(--sans);cursor:pointer}
 .btn:hover{background:var(--tile-hover)}
-.btn.primary{background:var(--accent);border-color:transparent;color:#fff}
+.btn.primary{background:var(--accent);border-color:transparent;color:var(--bg)}
 .btn.ai{border-color:rgba(140,123,255,.5);background:var(--insight)}
 .row{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 table{width:100%;border-collapse:collapse;font-size:13px}
@@ -47,10 +90,18 @@ th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--rim)}
 th{color:var(--dim);font-weight:500}td.n{text-align:right;font-family:var(--mono)}
 tr.pick td{color:var(--text);font-weight:600}
 .bar{position:fixed;left:0;right:0;bottom:0;z-index:5;display:flex;justify-content:center;padding:14px;pointer-events:none}
-.bar>div{pointer-events:auto;display:flex;gap:14px;align-items:center;padding:10px 12px 10px 18px;border-radius:16px;background:var(--glass);backdrop-filter:blur(20px);box-shadow:inset 0 0 0 1px var(--rim),0 20px 40px rgba(0,0,0,.35);transform:translateY(120%);transition:transform .32s var(--ease)}
+.bar>div{pointer-events:auto;display:flex;gap:14px;align-items:center;padding:10px 12px 10px 18px;border-radius:calc(16px*var(--round));background:var(--glass);backdrop-filter:blur(20px);box-shadow:inset 0 0 0 1px var(--rim),0 20px 40px rgba(0,0,0,.35);transform:translateY(120%);transition:transform .32s var(--ease)}
 .bar.show>div{transform:none}
 .ok{color:var(--calm)}.bad{color:var(--critical)}.warn{color:var(--busy)}
-code{font-family:var(--mono);font-size:12.5px;background:var(--tile);padding:1px 6px;border-radius:6px}
+code{font-family:var(--mono);font-size:12.5px;background:var(--tile);padding:1px 6px;border-radius:calc(6px*var(--round))}
+.btn,.th .mini,.stage,.chips label,select,input{transition:background-color .15s var(--ease),border-color .15s var(--ease),transform .18s var(--ease),outline-color .15s}
+.btn:active{transform:scale(.97)}
+.th:hover .mini,.dz:hover .stage{transform:translateY(-2px)}.th:active .mini,.dz:active .stage{transform:scale(.985)}
+.stage img,#deskPreview img{transition:opacity .2s var(--ease)}
+label.f,label.t{transition:opacity .2s var(--ease)}
+section{animation:rise .35s var(--ease) backwards}section:nth-of-type(2){animation-delay:.04s}section:nth-of-type(3){animation-delay:.08s}section:nth-of-type(n+4){animation-delay:.12s}
+@keyframes rise{from{opacity:0;transform:translateY(10px)}}
+::view-transition-old(root),::view-transition-new(root){animation-duration:.28s}
 </style>
 </head>
 <body>
@@ -66,7 +117,7 @@ code{font-family:var(--mono);font-size:12.5px;background:var(--tile);padding:1px
     <h2>Appearance</h2>
     <div class="themes" id="themes"></div>
     <div class="grid">
-      <label class="f">Motion<select data-k="ui.motion"><option value="reduced">Reduced: still, with a brief heartbeat (recommended)</option><option value="full">Full: breathing and drifting light in the dashboard, uses more CPU and GPU</option><option value="off">Off</option></select></label>
+      <label class="f">Motion<select data-k="ui.motion"><option value="reduced">Reduced: only what you point at or click moves</option><option value="full">Full: values glide too, and light drifts behind the dashboard</option><option value="off">Off</option></select></label>
       <label class="f">Open grouped by<select data-k="ui.default_mode"><option value="app">Apps</option><option value="project">Projects</option><option value="process">Processes</option></select></label>
     </div>
   </section>
@@ -74,10 +125,73 @@ code{font-family:var(--mono);font-size:12.5px;background:var(--tile);padding:1px
   <section>
     <h2>Desktop</h2>
     <div class="grid">
-      <label class="t"><span>Tray icon and popup<span class="h">Off runs Sentio headless (CLI and dashboard only).</span></span><input class="sw" type="checkbox" data-k="ui.tray"></label>
+      <label class="t"><span>Tray icon, popup and widget<span class="h">Off runs Sentio headless (CLI and dashboard only).</span></span><input class="sw" type="checkbox" data-k="ui.tray"></label>
       <label class="t"><span>Start at sign-in<span class="h">Adds Sentio to your Windows startup apps.</span></span><input class="sw" type="checkbox" data-k="ui.start_at_login"></label>
+      <label class="t"><span>Clicks open the dashboard<span class="h">Alerts and rows in the popup open it in your browser. Off, they are plain text, and the dashboard opens from the tray or widget right-click menu.</span></span><input class="sw" type="checkbox" data-k="ui.click_opens_dashboard"></label>
       <label class="t"><span>Flash the tray when critical<span class="h">For 8 seconds, then the icon stays rose.</span></span><input class="sw" type="checkbox" data-k="ui.flash_critical"></label>
       <label class="f">Popup shortcut<input type="text" data-k="ui.hotkey" placeholder="Ctrl+Alt+S"><span class="h">Empty to disable.</span><span class="h bad" id="hotkeyError"></span></label>
+    </div>
+  </section>
+
+  <section id="popup">
+    <h2>Popup</h2>
+    <p class="hint">Up to four stats get large tiles with details; more get smaller ones. Click a tile in the popup to see which apps are behind it.</p>
+    <div class="two">
+      <div style="display:flex;flex-direction:column;gap:18px;min-width:0">
+        <div class="pick" data-pick="ui.popup_stats"></div>
+        <div class="grid"><label class="f">Decimals<select data-k="ui.decimals" data-number><option value="1">One: 12.3%</option><option value="0">None: 12%</option></select><span class="h">In the popup and the widget.</span></label></div>
+      </div>
+      <div class="shot"><img id="popShot" alt="The popup with these settings"></div>
+    </div>
+  </section>
+
+  <section id="widget">
+    <h2>Floating widget</h2>
+    <p class="hint">A small reading you can leave anywhere, the taskbar included. Drag to move it, pull an end or an edge to resize it (or hold Ctrl and turn the wheel), and right-click it for a menu. How often its numbers change is set under <a href="#monitoring">Monitoring</a>.</p>
+    <div class="grid">
+      <label class="t"><span>Show the widget<span class="h" id="wNeedsTray" hidden>Needs “Tray icon, popup and widget” above.</span></span><input class="sw" type="checkbox" data-k="widget.enabled"></label>
+      <label class="t"><span>Lock in place<span class="h">It can’t be dragged or resized by accident.</span></span><input class="sw" type="checkbox" data-k="widget.locked"></label>
+    </div>
+    <div id="deskPreview"><div class="free"><img id="wFree" alt="The widget on the desktop"></div><div class="tb dark"><img id="wBar" alt="The widget on the taskbar"></div></div>
+    <h3>Design</h3>
+    <div class="designs" id="designs"></div>
+    <div class="grid">
+      <label class="f">Direction<select data-k="widget.layout"><option value="horizontal">Horizontal</option><option value="vertical">Vertical</option></select><span class="h">On the taskbar it follows the taskbar.</span></label>
+      <label class="f">Name each number with<select data-k="widget.labels"><option value="icons">An icon</option><option value="labels">A label</option><option value="both">Icon and label</option><option value="none">Nothing</option></select></label>
+    </div>
+    <h3>Stats</h3>
+    <div class="pick" data-pick="widget.metrics"></div>
+    <p class="hint" style="margin:0" id="wFits">When they don’t all fit on one line, the widget uses more lines, then smaller text, and at last shows how many are left out, such as “+3”.</p>
+    <h3>Look</h3>
+    <div class="grid">
+      <label class="f">Theme<select data-k="widget.theme" id="wTheme"></select></label>
+      <label class="f">Background<select data-k="widget.background"><option value="glass">Glass: see-through tint</option><option value="solid">Solid</option><option value="none">None: only the numbers</option></select></label>
+      <label class="f">Colours<select data-k="widget.colour"><option value="load">By load: mint, amber, tangerine, rose</option><option value="accent">The theme’s accent</option><option value="text">Plain</option></select></label>
+      <label class="f"><span>Background strength<output></output></span><input type="range" min="0" max="100" step="2" data-k="widget.tint" data-unit="%"><span class="h">Lower shows more of what is behind; text stays sharp.</span></label>
+      <label class="f"><span>Overall opacity<output></output></span><input type="range" min="20" max="100" step="5" data-k="widget.opacity" data-unit="%"><span class="h">Fades the text and gauges too.</span></label>
+      <label class="f"><span>Size<output></output></span><input type="range" min="20" max="72" step="1" data-k="widget.size" data-unit=" px"><span class="h">On the taskbar it never grows taller than the taskbar.</span></label>
+      <label class="f"><span>Length<output></output></span><input type="range" min="0.5" max="3" step="0.05" data-k="widget.stretch" data-unit="%"></label>
+      <label class="f">Font<select data-k="widget.font" id="wFont"></select></label>
+      <label class="f">Weight<select data-k="widget.weight"><option value="auto">As the design intends</option><option value="light">Light</option><option value="bold">Bold</option></select></label>
+      <label class="f"><span>Text size<output></output></span><input type="range" min="80" max="130" step="5" data-k="widget.text_size" data-unit="%"></label>
+    </div>
+    <h3>Opening the popup, and other clicks</h3>
+    <div class="grid">
+      <label class="f">Resting the pointer on it<select data-k="widget.on_hover"><option value="popup">Opens the popup</option><option value="none">Does nothing</option></select></label>
+      <label class="f">Click<select data-k="widget.on_click" class="actions"></select></label>
+      <label class="f">Middle click<select data-k="widget.on_middle_click" class="actions"></select></label>
+      <label class="f">Popup appears<select data-k="widget.popup_side"><option value="auto">Wherever there is room</option><option value="above">Above</option><option value="below">Below</option><option value="left">To the left</option><option value="right">To the right</option></select></label>
+      <label class="f">Open after resting (ms)<input type="number" min="100" max="5000" step="100" data-k="widget.hover_delay_ms"></label>
+      <label class="f">Close after leaving (ms)<input type="number" min="100" max="10000" step="100" data-k="widget.hover_close_ms"><span class="h">Click the popup or the widget to keep it open.</span></label>
+      <label class="t"><span>Click-through<span class="h">The mouse reaches what is underneath, so hover, clicks and dragging are off. Turn it off again here.</span></span><input class="sw" type="checkbox" data-k="widget.click_through"></label>
+    </div>
+    <h3>Place</h3>
+    <div class="grid">
+      <label class="t"><span>Always on top<span class="h">Above other windows.</span></span><input class="sw" type="checkbox" data-k="widget.on_top"></label>
+      <label class="t"><span>Allow on the taskbar<span class="h">Drop it there and it shrinks to fit.</span></span><input class="sw" type="checkbox" data-k="widget.over_taskbar"></label>
+      <label class="t"><span>Snap to screen edges</span><input class="sw" type="checkbox" data-k="widget.snap"></label>
+      <label class="t"><span>Hide in full screen<span class="h">For films, games and presentations.</span></span><input class="sw" type="checkbox" data-k="widget.hide_fullscreen"></label>
+      <div class="row"><button class="btn" id="wReset">Reset position</button><span class="hint" style="margin:0" id="wResetMsg">Back to the bottom right corner.</span></div>
     </div>
   </section>
 
@@ -85,15 +199,15 @@ code{font-family:var(--mono);font-size:12.5px;background:var(--tile);padding:1px
     <h2>AI insights</h2>
     <p class="hint" id="aiState"></p>
     <div class="row" style="align-items:flex-end">
-      <label class="f" style="flex:1;min-width:260px">Anthropic API key<input type="password" id="apiKey" autocomplete="off" spellcheck="false" placeholder="sk-ant-…"><span class="h" id="keyHint">Saved in Windows Credential Manager for your account only, and used only by Sentio.</span></label>
+      <label class="f" style="flex:1;min-width:260px"><span><span id="provider"></span> API key</span><input type="password" id="apiKey" autocomplete="off" spellcheck="false"><span class="h" id="keyHint">Saved in Windows Credential Manager for your account only, and used only by Sentio.</span></label>
       <button class="btn" id="saveKey">Save key</button><button class="btn" id="removeKey">Remove</button>
     </div>
     <div class="grid">
-      <label class="t"><span>Use Claude<span class="h">Insights, hover explanations and digests.</span></span><input class="sw" type="checkbox" data-k="ai.enabled"></label>
+      <label class="t"><span>Use AI<span class="h">Insights, hover explanations and digests.</span></span><input class="sw" type="checkbox" data-k="ai.enabled"></label>
       <label class="f">Model<select data-k="ai.model" id="model"></select></label>
       <label class="f">Effort<select data-k="ai.effort" id="effort"></select><span class="h">Low is fastest and cheapest; higher thinks longer.</span></label>
-      <label class="f">Monthly budget (USD)<input type="number" min="0" step="0.5" data-k="ai.monthly_budget_usd"><span class="h">Sentio stops calling Claude once this is spent.</span></label>
-      <label class="t"><span>Explain on hover<span class="h">Rest the pointer on a CPU, Memory, Disk or GPU tile in the popup to ask about it.</span></span><input class="sw" type="checkbox" data-k="ai.hover_insights"></label>
+      <label class="f">Monthly budget (USD)<input type="number" min="0" step="0.5" data-k="ai.monthly_budget_usd"><span class="h">Sentio stops asking once this is spent.</span></label>
+      <label class="t"><span>Explain on hover<span class="h">Rest the pointer on a tile in the popup to ask about it.</span></span><input class="sw" type="checkbox" data-k="ai.hover_insights"></label>
       <label class="f">Hover delay (ms)<input type="number" min="200" max="5000" step="100" data-k="ai.hover_delay_ms"></label>
       <label class="t"><span>Speak up when critical<span class="h">One automatic insight per problem per hour.</span></span><input class="sw" type="checkbox" data-k="ai.auto_anomaly"></label>
       <label class="f">Reuse answers for (s)<input type="number" min="0" max="3600" step="10" data-k="ai.cache_secs"></label>
@@ -103,18 +217,18 @@ code{font-family:var(--mono);font-size:12.5px;background:var(--tile);padding:1px
     <div class="row"><div><div class="hint" style="margin:0">Spent this month</div><div class="money" id="spent">–</div></div><div class="hint" style="margin:0" id="chosen"></div></div>
     <div style="display:flex;flex-direction:column;gap:10px;padding:16px;border-radius:16px;background:var(--tile)">
       <div style="font-weight:600">Model check</div>
-      <div class="hint" style="margin:0">Runs the same six questions through Haiku 5.5 (low and medium effort), Sonnet 5.5 and Opus 5.5 (low effort) on this machine’s data, plus two cases with a known answer, then picks the cheapest one that scores within 0.05 of the best and answers in under 6 seconds.</div>
+      <div class="hint" style="margin:0">Runs the same six questions through <span id="candidates"></span> on this machine’s data, two of them with a known answer, then picks the cheapest one that scores within 0.05 of the best and answers in under 6 seconds.</div>
       <div class="row"><button class="btn ai" id="checkBtn">Run model check</button><label class="t" style="min-height:0;gap:8px"><input type="checkbox" id="apply" checked> Make the pick my default</label><span class="hint" style="margin:0" id="estimate"></span></div>
       <div id="checkOut"></div>
     </div>
   </section>
 
-  <section>
+  <section id="monitoring">
     <h2>Monitoring</h2>
     <div class="grid">
       <label class="f">Top items per resource<input type="number" min="1" max="20" data-k="top_n"></label>
-      <label class="f">Sample every (ms) while open<input type="number" min="500" max="10000" step="250" data-k="sample_ms_active"></label>
-      <label class="f">Sample every (ms) while hidden<input type="number" min="1000" max="60000" step="500" data-k="sample_ms_idle"></label>
+      <label class="f">Data updates every<select data-k="sample_ms_active" data-number id="updates"></select><span class="h">In the widget, the popup and the dashboard alike. Faster uses more CPU; the list of apps refreshes once a second at most.</span></label>
+      <label class="f">In the background, every (ms)<input type="number" min="1000" max="60000" step="500" data-k="sample_ms_idle"><span class="h">For history and alerts, when nothing of Sentio is on screen.</span></label>
       <label class="f">Keep history (days)<input type="number" min="1" max="365" data-k="history_days"></label>
     </div>
   </section>
@@ -146,7 +260,32 @@ code{font-family:var(--mono);font-size:12.5px;background:var(--tile);padding:1px
 <script>
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const THEMES = [['night','Sentio Night',['#07070D','#8C7BFF','#6BE4FF']],['day','Sentio Day',['#ECECF5','#5B47F0','#0FA3C9']],['tokyo','Tokyo Night',['#1A1B26','#7AA2F7','#BB9AF7']],['mocha','Catppuccin Mocha',['#1E1E2E','#CBA6F7','#89B4FA']],['dracula','Dracula',['#282A36','#BD93F9','#FF79C6']],['nord','Nord',['#2E3440','#88C0D0','#B48EAD']],['github','GitHub Dark',['#0D1117','#388BFD','#A371F7']]];
+const ACTIONS = [['popup','Opens the popup'],['ask','Opens the popup and asks AI'],['dashboard','Opens the dashboard'],['settings','Opens Settings'],['taskmgr','Opens Task Manager'],['none','Does nothing']];
+const ABOUT = {strip:'State and numbers in one line', double:'The same in two lines, for more numbers', rings:'A gauge around each icon', trace:'The last few minutes as graphs', bars:'A small meter beside each number', headline:'What is going on, in words', mark:'Just the logo; its core shows the state', card:'Everything, for the desktop'};
+const UPDATES = [100, 250, 500, 1000, 2000, 3000, 5000];
+const PRESETS = {'ui.popup_stats': ['cpu', 'ram', 'active', 'gpu'], 'widget.metrics': ['cpu', 'temp', 'ram', 'gpu', 'read', 'write']};
+// The app's own icons: strokes on a 16×16 grid (see Canvas::icon in paint.rs).
+function icon(strokes) {
+  const t = strokes.split(/\s+/), n = () => +t.shift(), out = [];
+  let d = '', start;
+  const at = (cx, cy, rx, ry, deg) => { const a = deg * Math.PI / 180; return `${(cx + rx * Math.cos(a)).toFixed(2)} ${(cy + ry * Math.sin(a)).toFixed(2)}`; };
+  while (t.length) {
+    const op = t.shift();
+    if (op === 'M' || op === 'L') d += `${op}${n()} ${n()}`;
+    else if (op === 'Z') d += 'Z';
+    else if (op === 'R') out.push(`<rect x="${n()}" y="${n()}" width="${n()}" height="${n()}" rx="${n()}"/>`);
+    else if (op === 'F') out.push(`<rect x="${n()}" y="${n()}" width="${n()}" height="${n()}" rx=".4" fill="currentColor" stroke="none"/>`);
+    else if (op === 'O') out.push(`<circle cx="${n()}" cy="${n()}" r="${n()}"/>`);
+    else if (op === 'D') out.push(`<circle cx="${n()}" cy="${n()}" r="${n()}" fill="currentColor" stroke="none"/>`);
+    else if (op === 'A') {
+      const [cx, cy, rx, ry, from, sweep] = [n(), n(), n(), n(), n(), n()];
+      if (sweep >= 360) out.push(`<ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}"/>`);
+      else out.push(`<path d="M${at(cx, cy, rx, ry, from)}A${rx} ${ry} 0 ${sweep > 180 ? 1 : 0} 1 ${at(cx, cy, rx, ry, from + sweep)}"/>`);
+    }
+  }
+  return `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${out.join('')}${d ? `<path d="${d}"/>` : ''}</svg>`;
+}
+let themeVars = {}, provider;
 let saved, draft, meta, restartNeeded = false, flashTimer;
 const post = (url, body) => fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Sentio': '1'}, body: JSON.stringify(body)}).then(r => r.json());
 const DOWN = 'Sentio is not answering. Start it again, then reload this page.';
@@ -154,27 +293,163 @@ const get = (o, k) => k.split('.').reduce((a, p) => a?.[p], o);
 const set = (o, k, v) => { const ps = k.split('.'); const last = ps.pop(); ps.reduce((a, p) => a[p], o)[last] = v; };
 
 async function load() {
+  const css = await (await fetch('/themes.css')).text();
+  for (const m of css.matchAll(/html\[data-theme=(\w+)\]\{([^}]*)\}/g)) themeVars[m[1]] = m[2].replace(/\s+/g, ' ').replace(/"/g, "'");
+  const base = css.match(/:root\{([^}]*)\}/)[1].split(';').filter(d => /--(calm|sans)\b/.test(d)).join(';');
+  for (const id in themeVars) themeVars[id] = `--round:1;--edge:0;${base};${themeVars[id]}`;
   meta = await (await fetch('/api/config')).json();
   saved = meta.config; draft = structuredClone(saved);
+  provider = meta.providers.find(p => p.id === saved.ai.provider) || meta.providers[0]; meta.models = provider.models;
+  $('#provider').textContent = provider.label; $('#apiKey').placeholder = provider.key_placeholder;
+  $('#candidates').textContent = provider.candidates.join(', ').replace(/, ([^,]*)$/, ' and $1');
+  document.querySelectorAll('.actions').forEach(s => s.innerHTML = ACTIONS.map(([v, l]) => `<option value="${v}">${l}</option>`).join(''));
+  $('#wTheme').innerHTML = '<option value="app">Same as the app</option>' + meta.themes.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+  $('#updates').innerHTML = [...new Set([...UPDATES, saved.sample_ms_active])].sort((a, b) => a - b).map(ms => `<option value="${ms}">${ms < 1000 ? ms + ' ms' : ms === 1000 ? '1 second' : ms / 1000 + ' seconds'}</option>`).join('');
+  const fonts = await (await fetch('/api/fonts')).json();
+  if (saved.widget.font && !fonts.includes(saved.widget.font)) fonts.unshift(saved.widget.font);
+  $('#wFont').innerHTML = '<option value="">The theme’s own</option>' + fonts.map(f => `<option value="${esc(f)}">${esc(f)}</option>`).join('');
+  for (const st of meta.stats) st.svg = icon(st.icon);
+  $('#designs').innerHTML = meta.designs.map(([id, name]) => `<button class="dz" data-design="${id}"><span class="stage"><img alt=""></span><span>${esc(name)} <span class="h">· ${ABOUT[id] || ''}</span></span></button>`).join('');
   $('#model').innerHTML = meta.models.map(m => `<option value="${m.id}">${esc(m.label)} · $${m.input}/$${m.output} per M tokens</option>`).join('');
   if (!meta.models.some(m => m.id === saved.ai.model)) $('#model').insertAdjacentHTML('beforeend', `<option value="${esc(saved.ai.model)}">${esc(saved.ai.model)}</option>`);
   $('#effort').innerHTML = meta.efforts.map(e => `<option value="${e}">${e[0].toUpperCase() + e.slice(1)}</option>`).join('');
   restartNeeded = saved.port !== meta.running_port;
   fill(); status(meta.ai); hotkeyStatus(); estimate();
+  if (['#widget', '#popup', '#monitoring'].includes(location.hash)) $(location.hash).scrollIntoView();
 }
 function hotkeyStatus() { $('#hotkeyError').textContent = meta.hotkey_error || ''; }
 
 function fill() {
   document.documentElement.dataset.theme = draft.ui.theme; document.documentElement.dataset.motion = draft.ui.motion;
   document.querySelectorAll('[data-k]').forEach(el => { const v = get(draft, el.dataset.k); if (el.type === 'checkbox') el.checked = !!v; else el.value = v ?? ''; });
-  $('#themes').innerHTML = THEMES.map(([id, name, c]) => `<button class="th ${draft.ui.theme === id ? 'on' : ''}" data-theme-id="${id}"><span class="sw3">${c.map(x => `<i style="background:${x}"></i>`).join('')}</span>${esc(name)}</button>`).join('');
+  $('#themes').innerHTML = meta.themes.map(({id, name}) => `<button class="th ${draft.ui.theme === id ? 'on' : ''}" data-theme-id="${id}" aria-pressed="${draft.ui.theme === id}"><span class="mini" style="${themeVars[id]}"><span class="ln"><i></i>Calm<b></b></span><span class="tl"><span><small>CPU</small>12</span><span><small>RAM</small>48</span><span><small>GPU</small>3</span></span></span>${esc(name)}</button>`).join('');
+  document.querySelectorAll('[data-pick]').forEach(drawPick);
+  widgetForm(); previews();
   dirty();
+}
+
+// ---- choosing stats
+function drawPick(el) {
+  const key = el.dataset.pick, ids = get(draft, key), by = Object.fromEntries(meta.stats.map(st => [st.id, st]));
+  const groups = [...new Set(meta.stats.map(st => st.group))];
+  el.innerHTML = `<div class="bar2"><span>Shown, in this order</span><span class="h">Drag to reorder, or use the arrow keys.</span><button class="link" data-set="all">Show all ${meta.stats.length}</button><button class="link" data-set="usual">Back to the usual</button></div>
+    <ol class="mine" aria-label="Shown stats, in order">${ids.map(id => `<li tabindex="0" data-id="${id}" draggable="true">${by[id].svg}${esc(by[id].name)}<button tabindex="-1" data-off="${id}" aria-label="Remove ${esc(by[id].name)}" title="Remove"${ids.length < 2 ? ' disabled' : ''}>×</button></li>`).join('')}</ol>
+    <div class="all">${groups.map(g => `<span>${g}</span><div>${meta.stats.filter(st => st.group === g).map(st => `<button class="st" data-stat="${st.id}" aria-pressed="${ids.includes(st.id)}">${st.svg}${esc(st.name)}${st.missing ? ' <small>not reported by this PC</small>' : ''}</button>`).join('')}</div>`).join('')}</div>`;
+}
+// `focus` puts the keyboard back where it was once the list is redrawn.
+function choose(el, ids, focus) {
+  if (!ids.length) return; // at least one
+  set(draft, el.dataset.pick, ids);
+  drawPick(el); if (focus) el.querySelector(focus)?.focus();
+  widgetForm(); previews(); dirty();
+}
+const pickOf = t => t.closest?.('[data-pick]');
+document.addEventListener('click', e => {
+  const el = pickOf(e.target); if (!el) return;
+  const ids = get(draft, el.dataset.pick), b = e.target.closest('button'); if (!b) return;
+  const {stat, off, set: how} = b.dataset;
+  if (how === 'all') return choose(el, [...ids, ...meta.stats.map(st => st.id).filter(id => !ids.includes(id))], '[data-set=all]');
+  if (how) return choose(el, [...PRESETS[el.dataset.pick]], '[data-set=usual]');
+  if (off) return choose(el, ids.filter(id => id !== off));
+  if (stat) choose(el, ids.includes(stat) ? ids.filter(id => id !== stat) : [...ids, stat], `[data-stat=${stat}]`);
+});
+document.addEventListener('keydown', e => {
+  const li = e.target.closest?.('.mine li'), el = li && pickOf(li); if (!el) return;
+  const ids = [...get(draft, el.dataset.pick)], i = ids.indexOf(li.dataset.id);
+  if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); return choose(el, ids.filter((_, x) => x !== i), `li:nth-child(${Math.max(1, Math.min(i + 1, ids.length - 1))})`); }
+  const to = i + ({ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1}[e.key] || 0);
+  if (to === i) return;
+  e.preventDefault(); if (to < 0 || to >= ids.length) return;
+  ids.splice(to, 0, ids.splice(i, 1)[0]); choose(el, ids, `li[data-id=${li.dataset.id}]`);
+});
+let dragged;
+const unmark = () => document.querySelectorAll('.mine .before,.mine .after').forEach(x => x.classList.remove('before', 'after'));
+document.addEventListener('dragstart', e => { const li = e.target.closest?.('.mine li'); if (!li) return; dragged = li; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', li.dataset.id); requestAnimationFrame(() => li.classList.add('drag')); });
+document.addEventListener('dragend', () => { dragged?.classList.remove('drag'); dragged = null; unmark(); });
+document.addEventListener('dragover', e => {
+  const el = dragged && pickOf(e.target); if (!el || el !== pickOf(dragged) || !e.target.closest('.mine')) return;
+  e.preventDefault(); unmark();
+  const li = e.target.closest('li'); if (!li || li === dragged) return;
+  const r = li.getBoundingClientRect(); li.classList.add(e.clientX < r.left + r.width / 2 ? 'before' : 'after');
+});
+document.addEventListener('drop', e => {
+  const el = dragged && pickOf(e.target); if (!el || el !== pickOf(dragged) || !e.target.closest('.mine')) return;
+  e.preventDefault();
+  const id = dragged.dataset.id, ids = get(draft, el.dataset.pick).filter(x => x !== id);
+  const mark = el.querySelector('.before,.after');
+  // dropped on the empty end of the list: last
+  const li = e.target.closest('li'); if (li === dragged) return;
+  const i = mark ? ids.indexOf(mark.dataset.id) + (mark.classList.contains('after') ? 1 : 0) : ids.length;
+  ids.splice(i, 0, id); choose(el, ids);
+});
+
+// ---- widget
+function amount(k, v, unit) {
+  if (k === 'widget.stretch') return `${Math.round(v * 100)}%`;
+  // the text's real size, which follows the widget's
+  if (k === 'widget.text_size') return `${v}% · about ${(12.5 * v / 100 * draft.widget.size / 28 * .75).toFixed(1)} pt`;
+  return `${+v.toFixed(1)}${unit}`;
+}
+function widgetForm() {
+  const w = draft.widget, dim = (k, off) => { const el = document.querySelector(`[data-k="widget.${k}"]`); el.disabled = off; el.closest('label').classList.toggle('off', off); };
+  document.querySelectorAll('input[type=range][data-k]').forEach(el => el.closest('label').querySelector('output').textContent = amount(el.dataset.k, Number(get(draft, el.dataset.k)), el.dataset.unit));
+  // these two show the machine's state, not numbers
+  $('[data-pick="widget.metrics"]').classList.toggle('off', ['mark', 'headline'].includes(w.design));
+  document.querySelectorAll('[data-design]').forEach(el => { const on = el.dataset.design === w.design; el.classList.toggle('on', on); el.setAttribute('aria-pressed', on); });
+  // settings that have nothing to act on
+  const mark = w.design === 'mark';
+  dim('layout', mark); dim('labels', mark || w.design === 'headline'); dim('stretch', mark);
+  dim('hover_delay_ms', w.on_hover === 'none' || w.click_through); for (const k of ['on_hover', 'on_click', 'on_middle_click']) dim(k, w.click_through);
+  dim('over_taskbar', !w.on_top); dim('tint', w.background !== 'glass'); dim('hover_close_ms', w.on_hover === 'none' || w.click_through);
+  const opens = w.on_hover === 'popup' || [w.on_click, w.on_middle_click].some(a => a === 'popup' || a === 'ask');
+  dim('popup_side', w.click_through || !opens); for (const k of ['font', 'weight', 'text_size']) dim(k, mark);
+  // no dashboard on click anywhere when that is switched off
+  document.querySelectorAll('.actions option[value=dashboard]').forEach(o => o.disabled = !draft.ui.click_opens_dashboard);
+  $('#wNeedsTray').hidden = draft.ui.tray;
+}
+// Pictures come from the code that draws the real one, so they can't disagree with it.
+let previewTimer;
+const picture = (over, light, bar) => `/api/widget/preview?scale=2&light=${light ? 1 : 0}&theme=${draft.ui.theme}&decimals=${draft.ui.decimals}&widget=${encodeURIComponent(JSON.stringify({...draft.widget, ...over}))}${bar ? '&taskbar=1' : ''}`;
+// `most`: the room for it, in pixels; pictures are twice the real size.
+function show(img, url, most) {
+  img.style.opacity = draft.widget.opacity / 100;
+  if (img.dataset.url === url) return;
+  img.dataset.url = url;
+  img.onload = () => { const k = Math.min(.5, ...(most ? [most[0] / img.naturalWidth, most[1] / img.naturalHeight] : [])); img.style.width = img.naturalWidth * k + 'px'; img.style.height = most ? img.naturalHeight * k + 'px' : 'auto'; };
+  img.src = url;
+}
+function previews() {
+  clearTimeout(previewTimer);
+  previewTimer = setTimeout(() => {
+    const w = draft.widget, light = matchMedia('(prefers-color-scheme: light)').matches;
+    $('#deskPreview .tb').className = 'tb ' + (light ? 'light' : 'dark');
+    const room = $('#deskPreview').clientWidth;
+    show($('#wFree'), picture({}, false), [room - 32, 166]);
+    show($('#wBar'), picture({}, light, true), [room - 126, 44]);
+    // the thumbnails are about the design: a few numbers are enough
+    document.querySelectorAll('[data-design]').forEach(el => show(el.querySelector('img'), picture({design: el.dataset.design, size: 28, stretch: 1, metrics: w.metrics.slice(0, el.dataset.design === 'trace' ? 3 : 4)}, false)));
+    const shot = `/api/popup/preview?scale=1.5&room=${Math.max(300, screen.availHeight - 24)}&ui=${encodeURIComponent(JSON.stringify(draft.ui))}`;
+    if ($('#popShot').dataset.url !== shot) $('#popShot').src = $('#popShot').dataset.url = shot;
+  }, 150);
+}
+$('#wReset').onclick = async () => {
+  try {
+    const w = (await post('/api/widget', {reset: true})).widget;
+    for (const k of ['x', 'y', 'from_right', 'from_bottom', 'docked']) saved.widget[k] = draft.widget[k] = w[k];
+    $('#wResetMsg').textContent = 'Done.';
+  } catch { $('#wResetMsg').textContent = DOWN; }
+  setTimeout(() => $('#wResetMsg').textContent = 'Back to the bottom right corner.', 2500);
+};
+// Only what was edited here is saved: the widget may have been moved or resized meanwhile.
+function merged(mine, before, live) {
+  if (mine && before && live && typeof mine === 'object' && !Array.isArray(mine)) return Object.fromEntries(Object.keys(live).map(k => [k, merged(mine[k], before[k], live[k])]));
+  return JSON.stringify(mine) === JSON.stringify(before) ? live : mine;
 }
 
 function status(a) {
   $('#spent').textContent = `$${(a.spent_usd || 0).toFixed(3)} of $${a.budget_usd}`;
   $('#chosen').textContent = `Current default: ${a.model} at ${a.effort} effort · ${a.chosen_by || ''}`;
-  $('#aiState').innerHTML = a.credentials ? `<span class="ok">Claude credentials found${a.key_hint ? ' (saved key ' + esc(a.key_hint) + ')' : ''}.</span> ${a.calls} calls this month.` : `<span class="warn">No Claude credentials yet.</span> Paste an API key below, or run <code>ant auth login</code>.`;
+  $('#aiState').innerHTML = a.credentials ? `<span class="ok">Ready: credentials found${a.key_hint ? ' (saved key ' + esc(a.key_hint) + ')' : ''}.</span> ${a.calls} calls this month.` : `<span class="warn">No credentials yet.</span> Paste an API key below${provider.login_command ? `, or run <code>${esc(provider.login_command)}</code>` : ''}.`;
   $('#removeKey').style.display = a.key_hint ? '' : 'none';
   $('#checkBtn').disabled = !a.credentials;
 }
@@ -203,21 +478,28 @@ document.addEventListener('input', e => {
   const k = e.target.dataset.k; if (!k) return;
   let v = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
   if (e.target.type === 'number') v = e.target.step && !Number.isInteger(+e.target.step) ? parseFloat(v) : parseInt(v, 10);
+  if (e.target.type === 'range' || 'number' in e.target.dataset) v = Number(v);
   if (Number.isNaN(v)) return;
   set(draft, k, v);
+  if (k === 'ui.click_opens_dashboard' && !v) for (const a of ['on_click', 'on_middle_click']) if (draft.widget[a] === 'dashboard') { draft.widget[a] = 'popup'; document.querySelector(`[data-k="widget.${a}"]`).value = 'popup'; }
+  if (k.startsWith('widget.') || k.startsWith('ui.')) { widgetForm(); previews(); }
   if (k === 'ui.motion') document.documentElement.dataset.motion = v;
   dirty();
 });
 document.addEventListener('click', e => {
+  const d = e.target.closest('[data-design]');
+  if (d) { draft.widget.design = d.dataset.design; widgetForm(); previews(); return dirty(); }
   const t = e.target.closest('[data-theme-id]'); if (!t) return;
-  draft.ui.theme = t.dataset.themeId; fill();
+  draft.ui.theme = t.dataset.themeId;
+  if (document.startViewTransition && draft.ui.motion !== 'off') document.startViewTransition(fill); else fill();
 });
 $('#revert').onclick = () => { draft = structuredClone(saved); fill(); };
 $('#save').onclick = async () => {
   const bad = invalid();
   if (bad) { bad.el.focus(); return dirty(`<span class="bad">${esc(bad.text)}</span>`); }
   try {
-    const j = await post('/api/config', draft);
+    const live = (await (await fetch('/api/config')).json()).config;
+    const j = await post('/api/config', merged(draft, saved, live));
     if (j.error) return dirty(`<span class="bad">${esc(j.error)}</span>`);
     saved = j.config; draft = structuredClone(saved); restartNeeded = j.restart_needed; fill();
     if (!restartNeeded) { dirty('<span class="ok">Saved</span>'); flashTimer = setTimeout(() => dirty(), 2000); }
@@ -269,7 +551,7 @@ async function saveKey(key) {
   const j = await r.json();
   $('#apiKey').value = '';
   if (j.error) { $('#keyHint').innerHTML = `<span class="bad">${esc(j.error)}</span>`; return; }
-  $('#keyHint').textContent = key ? 'Saved. Claude insights are on; the model check will run once by itself within a minute.' : 'Key removed.';
+  $('#keyHint').textContent = key ? 'Saved. AI insights are on; the model check will run once by itself within a minute.' : 'Key removed.';
   status(j); estimate();
 }
 $('#saveKey').onclick = () => { const k = $('#apiKey').value.trim(); if (k) saveKey(k); };

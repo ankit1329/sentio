@@ -22,6 +22,7 @@ pub fn group(procs: &[Proc], mode: Mode) -> Vec<Group> {
         let g = map.entry(key.clone()).or_insert_with(|| Group { key, label, kind, ..Default::default() });
         g.count += 1;
         g.cpu += p.cpu;
+        g.ram += p.ram;
         g.private += p.private;
         g.ws += p.ws;
         g.io += p.io();
@@ -50,6 +51,7 @@ fn total_for(res: Res, sys: &System, procs: &[Proc]) -> f64 {
     match res {
         Res::Cpu | Res::Gpu => 100.0,
         Res::Memory => sys.mem.total as f64,
+        Res::Commit => sys.mem.commit_limit as f64,
         Res::Handles => sys.counts.handles as f64,
         _ => procs.iter().map(|p| res.of_proc(p)).sum(),
     }
@@ -58,7 +60,7 @@ fn total_for(res: Res, sys: &System, procs: &[Proc]) -> f64 {
 fn floor(res: Res) -> f64 {
     match res {
         Res::Cpu | Res::Gpu => 0.05,
-        Res::Memory => 1.0 * 1024.0 * 1024.0,
+        Res::Memory | Res::Commit => 1024.0 * 1024.0,
         Res::Io => 1024.0,
         Res::Faults => 0.5,
         Res::Handles | Res::Net => 0.5,
@@ -166,12 +168,12 @@ impl Rules {
                 level: if commit >= th.commit_crit_pct { "crit" } else { "warn" },
                 resource: "memory",
                 hold: if commit >= th.commit_crit_pct { 5 } else { 10 },
-                title: format!("Commit charge at {commit:.0}% of limit"),
+                title: format!("Committed memory at {commit:.1}% of its limit"),
                 detail: format!(
                     "{:.1} of {:.1} GB committed. At 100% allocations fail: builds and node processes crash with out-of-memory even if RAM looks free.",
                     gb(sys.mem.commit), gb(sys.mem.commit_limit)
                 ),
-                culprits: culprits(apps, Res::Memory, 3),
+                culprits: culprits(apps, Res::Commit, 3),
             });
         }
         let avail = sys.avail_pct();
@@ -422,7 +424,7 @@ impl Rules {
 pub fn headline(sys: &System, apps: &[Group], findings: &[Finding]) -> Headline {
     let scores = Scores {
         cpu: sys.cpu.util,
-        memory: sys.commit_pct().max(100.0 - sys.avail_pct()),
+        memory: sys.commit_pct().max(sys.ram_pct()),
         disk: sys.worst_disk().map(disk_score).unwrap_or(0.0),
         gpu: sys.gpu.util,
     };
@@ -456,18 +458,18 @@ pub fn headline(sys: &System, apps: &[Group], findings: &[Finding]) -> Headline 
     };
     let lead = culprits(apps, r, 1).into_iter().next();
     let what = match res {
-        "cpu" => format!("CPU {:.0}%", sys.cpu.util),
+        "cpu" => format!("CPU {}%", short(sys.cpu.util, 1)),
         // The score is whichever of commit and physical RAM is fuller: name that one.
-        "memory" if 100.0 - sys.avail_pct() > sys.commit_pct() => format!("RAM {:.0}% in use", 100.0 - sys.avail_pct()),
-        "memory" => format!("Memory {:.0}% committed", sys.commit_pct()),
+        "memory" if sys.ram_pct() > sys.commit_pct() => format!("RAM {}% in use", short(sys.ram_pct(), 1)),
+        "memory" => format!("{}% of memory committed", short(sys.commit_pct(), 1)),
         "disk" => sys
             .worst_disk()
-            .map(|d| format!("Disk {:.0}% busy, {:.0} ms", d.active, d.latency_ms))
+            .map(|d| format!("Disk {}% active, {} ms", short(d.active, 1), short(d.latency_ms, 1)))
             .unwrap_or_else(|| "Disk".into()),
-        _ => format!("GPU {:.0}%", sys.gpu.util),
+        _ => format!("GPU {}%", short(sys.gpu.util, 1)),
     };
     let text = if state == "calm" {
-        format!("Calm · CPU {:.0}% · memory {:.0}% committed", sys.cpu.util, sys.commit_pct())
+        format!("Calm · CPU {}% · RAM {}%", short(sys.cpu.util, 1), short(sys.ram_pct(), 1))
     } else {
         match lead {
             Some(l) => format!("{what} · {l}"),

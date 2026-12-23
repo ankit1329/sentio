@@ -37,6 +37,19 @@ impl Req {
     }
 }
 
+/// Every stat for the pickers in Settings; `missing` when this PC does not report it.
+fn stat_list(shared: &Shared) -> Vec<Value> {
+    let snap = shared.current();
+    crate::stats::ALL
+        .iter()
+        .map(|s| {
+            // the drive's temperature is only read while something shows it
+            let missing = s.id != "ssd" && snap.seq > 0 && crate::stats::value(s.id, &snap.system, Some("-"), 1).number == "–";
+            json!({"id": s.id, "name": s.name, "group": s.group, "icon": s.icon, "missing": missing})
+        })
+        .collect()
+}
+
 pub fn serve(shared: Arc<Shared>, listener: TcpListener) {
     for stream in listener.incoming().flatten() {
         let s = shared.clone();
@@ -149,7 +162,10 @@ fn handle(shared: Arc<Shared>, mut stream: TcpStream) {
             &json!({
                 "config": live_config(&shared),
                 "hotkey_error": shared.hotkey_error.lock().unwrap().clone(),
-                "models": crate::config::MODELS.iter().map(|m| json!({"id": m.0, "label": m.1, "input": m.2, "output": m.3})).collect::<Vec<_>>(),
+                "providers": crate::provider::ALL.iter().map(|p| p.describe()).collect::<Vec<_>>(),
+                "themes": crate::paint::theme_ids().map(|id| json!({"id": id, "name": crate::paint::theme_name(id)})).collect::<Vec<_>>(),
+                "designs": crate::widget::DESIGNS,
+                "stats": stat_list(&shared),
                 "efforts": crate::config::EFFORTS,
                 "running_port": shared.port,
                 "ai": shared.ai.status(),
@@ -174,10 +190,48 @@ fn handle(shared: Arc<Shared>, mut stream: TcpStream) {
             }
             Err(e) => send_err(&mut stream, "400 Bad Request", &format!("invalid settings: {e}")),
         },
-        ("POST", "/api/ai/key") => match crate::ai::set_key(req.json()["key"].as_str().unwrap_or("")) {
+        ("POST", "/api/ai/key") => match crate::provider::get(&shared.ai.cfg().provider).set_key(req.json()["key"].as_str().unwrap_or("")) {
             Ok(()) => send_json(&mut stream, &shared.ai.status()),
             Err(e) => send_err(&mut stream, "400 Bad Request", &e),
         },
+        ("GET", "/api/fonts") => send_json(&mut stream, &json!(crate::paint::installed_fonts())),
+        // The widget drawn with settings that may not be saved yet.
+        ("GET", "/api/widget/preview") => {
+            let cfg = serde_json::from_str(req.q("widget").unwrap_or("{}")).map(|w| crate::config::Config { widget: w, ..Default::default() }.sanitized().widget);
+            let scale = req.q("scale").and_then(|v| v.parse().ok()).unwrap_or(1.0f32).clamp(0.5, 4.0);
+            match cfg.ok().and_then(|w| {
+                let view = crate::widget::View {
+                    app_theme: req.q("theme").unwrap_or("night"),
+                    light: req.q("light") == Some("1"),
+                    decimals: req.q("decimals").and_then(|d| d.parse().ok()).unwrap_or(1),
+                    taskbar: req.q("taskbar") == Some("1"),
+                };
+                crate::widget::preview(&shared, &w, &view, scale)
+            }) {
+                Some(bmp) => respond(&mut stream, "200 OK", "image/bmp", &bmp),
+                None => send_err(&mut stream, "400 Bad Request", "cannot draw this widget"),
+            }
+        }
+        ("GET", "/api/popup/preview") => {
+            let ui = serde_json::from_str(req.q("ui").unwrap_or("{}")).map(|u| crate::config::Config { ui: u, ..Default::default() }.sanitized().ui);
+            let number = |k: &str, or: f32| req.q(k).and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite()).unwrap_or(or);
+            match ui.ok().and_then(|u| crate::popup::preview(&shared, u, number("room", 1000.0).clamp(300.0, 2000.0), number("scale", 1.0).clamp(0.5, 3.0))) {
+                Some(bmp) => respond(&mut stream, "200 OK", "image/bmp", &bmp),
+                None => send_err(&mut stream, "400 Bad Request", "cannot draw this popup"),
+            }
+        }
+        // {"enabled": true|false, "reset": true}: what `sentio widget` and Settings use.
+        ("POST", "/api/widget") => {
+            let b = req.json();
+            let mut c = shared.cfg();
+            if let Some(on) = b["enabled"].as_bool() {
+                c.widget.enabled = on;
+            }
+            if b["reset"].as_bool() == Some(true) {
+                c.widget.forget_place();
+            }
+            send_json(&mut stream, &json!({"widget": shared.set_cfg(c).widget}));
+        }
         ("POST", "/api/popup") => send_json(&mut stream, &json!({"ok": crate::desktop::toggle_popup()})),
         ("GET", "/api/ai/check") => send_json(&mut stream, &json!({"estimate": crate::aieval::estimate(&shared), "last": crate::aieval::last()})),
         ("POST", "/api/ai/check") => {
@@ -235,7 +289,7 @@ fn handle(shared: Arc<Shared>, mut stream: TcpStream) {
                 .flat_map(|p| {
                     p.listen.iter().map(move |port| {
                         json!({"port": port, "pid": p.pid, "label": p.label, "app": p.app, "project": p.project,
-                               "idle_min": p.idle_secs / 60, "memory": p.private})
+                               "idle_min": p.idle_secs / 60, "memory": p.ram})
                     })
                 })
                 .collect();

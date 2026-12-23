@@ -1,7 +1,7 @@
 //! The sampling loop and the shared state every reader (API, SSE, AI) sees.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -17,9 +17,10 @@ use crate::store::{self, History, Rollup};
 pub struct Snapshot {
     pub seq: u64,
     pub system: System,
-    pub procs: Vec<Proc>,
-    pub apps: Vec<Group>,
-    pub projects: Vec<Group>,
+    /// Shared with the snapshots around it: only a full sample reads these again.
+    pub procs: Arc<Vec<Proc>>,
+    pub apps: Arc<Vec<Group>>,
+    pub projects: Arc<Vec<Group>>,
     pub findings: Vec<Finding>,
     pub headline: Headline,
     pub me: SelfStats,
@@ -30,9 +31,9 @@ impl Snapshot {
         Snapshot {
             seq: 0,
             system: System::default(),
-            procs: vec![],
-            apps: vec![],
-            projects: vec![],
+            procs: Arc::default(),
+            apps: Arc::default(),
+            projects: Arc::default(),
             findings: vec![],
             headline: Headline { state: "calm", text: "Starting…".into(), ..Default::default() },
             me: SelfStats::default(),
@@ -58,6 +59,8 @@ pub struct Shared {
     tick: Condvar,
     pub clients: AtomicUsize,
     last_hit: AtomicU64,
+    /// What the floating widget needs: 0 nothing (off or hidden), 1 numbers, 2 the GPU too.
+    widget: AtomicU8,
     wake: (Mutex<bool>, Condvar),
     pub quit: AtomicBool,
     /// Why the popup shortcut is not working, if it is not (shown in Settings).
@@ -78,6 +81,7 @@ impl Shared {
             tick: Condvar::new(),
             clients: AtomicUsize::new(0),
             last_hit: AtomicU64::new(0),
+            widget: AtomicU8::new(0),
             wake: (Mutex::new(false), Condvar::new()),
             quit: AtomicBool::new(false),
             hotkey_error: Mutex::new(None),
@@ -124,8 +128,25 @@ impl Shared {
         }
     }
 
+    /// The widget came into view, left it, or shows something else now.
+    pub fn widget_needs(&self, what: u8) {
+        if self.widget.swap(what, Ordering::Relaxed) == 0 && what > 0 {
+            let (m, cv) = &self.wake;
+            *m.lock().unwrap() = true;
+            cv.notify_all();
+        }
+    }
+
     pub fn is_active(&self) -> bool {
         self.clients.load(Ordering::Relaxed) > 0 || now_ms().saturating_sub(self.last_hit.load(Ordering::Relaxed)) < 20_000
+    }
+
+    /// Sleeps until the next sample is due, or until someone starts looking.
+    fn rest(&self, wait: Duration) {
+        let (m, cv) = &self.wake;
+        let g = m.lock().unwrap();
+        let (mut g, _) = cv.wait_timeout_while(g, wait, |woken| !*woken).unwrap();
+        *g = false;
     }
 
     fn publish(&self, s: Snapshot) {
@@ -133,6 +154,8 @@ impl Shared {
         *self.snap.write().unwrap() = Arc::new(s);
         *self.seq.lock().unwrap() = seq;
         self.tick.notify_all();
+        crate::widget::nudge();
+        crate::popup::nudge();
     }
 
     /// The payload the dashboard, the stream and `sentio top --json` share.
@@ -193,6 +216,19 @@ fn own_usage(procs: &[Proc], my_pid: u32, sample_ms: u64) -> SelfStats {
     total
 }
 
+/// How often to read the machine, and how often all its processes too.
+/// Processes are read at most once a second, and no more often than when idle if only the
+/// widget is up: they are most of the cost, and the numbers it shows do not need them.
+fn pace(cfg: &Config, active: bool, widget: bool) -> (Duration, Duration) {
+    let (update, idle) = (cfg.sample_ms_active, cfg.sample_ms_idle);
+    let (every, full) = match (active, widget) {
+        (true, _) => (update, update.max(1000)),
+        (false, true) => (update, idle),
+        _ => (idle, idle),
+    };
+    (Duration::from_millis(every), Duration::from_millis(full))
+}
+
 pub fn run(shared: Arc<Shared>) {
     let mut col = Collector::new();
     let mut rules = Rules::new();
@@ -200,6 +236,7 @@ pub fn run(shared: Arc<Shared>) {
     let my_pid = std::process::id();
     let mut seq = 0u64;
     let mut last = Instant::now();
+    let mut fulls = 0u64;
     let mut last_digest_check = String::new();
     let mut auto_check_tried = false;
     let mut efficient = false;
@@ -207,7 +244,7 @@ pub fn run(shared: Arc<Shared>) {
     let mut cleaned_on = chrono::Local::now().format("%Y-%m-%d").to_string();
 
     // Prime the rate counters so the first published sample has real numbers.
-    col.sample(true);
+    col.sample(true, true);
     std::thread::sleep(Duration::from_millis(600));
 
     loop {
@@ -226,13 +263,39 @@ pub fn run(shared: Arc<Shared>) {
             crate::win::set_efficiency(efficient);
         }
         let t0 = Instant::now();
+        let cfg = shared.cfg();
+        let widget = shared.widget.load(Ordering::Relaxed);
+        let (every, full) = pace(&cfg, active, widget > 0);
+        let gpu = active || widget > 1;
+        let shows = |ids: &[String]| ids.iter().any(|i| i == "ssd");
+        col.want_drive_temp = (active && shows(&cfg.ui.popup_stats)) || (widget > 0 && shows(&cfg.widget.metrics));
+        seq += 1;
+
+        // Between full samples only the machine's own numbers are new.
+        if fulls > 0 && t0.duration_since(last) + every / 2 < full {
+            let was = shared.current();
+            let mut system = was.system.clone();
+            col.quick(&mut system, gpu);
+            shared.publish(Snapshot {
+                seq,
+                system,
+                procs: was.procs.clone(),
+                apps: was.apps.clone(),
+                projects: was.projects.clone(),
+                findings: was.findings.clone(),
+                headline: was.headline.clone(),
+                me: was.me.clone(),
+            });
+            shared.rest(every.saturating_sub(t0.elapsed()));
+            continue;
+        }
+        fulls += 1;
         let dt = t0.duration_since(last).as_secs_f64();
         last = t0;
 
-        let (sys, procs) = col.sample(active);
+        let (sys, procs) = col.sample(active, gpu);
         let apps = analysis::group(&procs, Mode::App);
         let projects = analysis::group(&procs, Mode::Project);
-        let cfg = shared.cfg();
         let outcome = {
             let hist = shared.hist.read().unwrap();
             rules.evaluate(&sys, &procs, &apps, &hist, &cfg.alerts)
@@ -244,15 +307,28 @@ pub fn run(shared: Arc<Shared>) {
             store::log_event("end", f, Some(*d));
         }
         let headline = analysis::headline(&sys, &apps, &outcome.findings);
-        let interval = if active { cfg.sample_ms_active } else { cfg.sample_ms_idle };
-        let me = own_usage(&procs, my_pid, interval);
+        let me = own_usage(&procs, my_pid, every.as_millis() as u64);
 
         shared.hist.write().unwrap().record(&sys, &apps, &projects, &procs);
         rollup.add(&sys, &apps, &projects, dt);
 
-        seq += 1;
+        // History and alerts use the averages since the last full sample; what is shown is as
+        // recent as the updates in between.
+        let mut system = sys;
+        if every < full {
+            col.quick(&mut system, gpu);
+        }
         let crit_started: Vec<Finding> = outcome.started.iter().filter(|f| f.level == "crit").cloned().collect();
-        shared.publish(Snapshot { seq, system: sys, procs, apps, projects, findings: outcome.findings, headline, me });
+        shared.publish(Snapshot {
+            seq,
+            system,
+            procs: procs.into(),
+            apps: apps.into(),
+            projects: projects.into(),
+            findings: outcome.findings,
+            headline,
+            me,
+        });
 
         for f in crit_started {
             shared.ai.auto_insight(&shared, &f);
@@ -268,8 +344,8 @@ pub fn run(shared: Arc<Shared>) {
                 crate::digest::housekeeping(cfg.history_days);
             }
             // The default model is provisional until it has been measured: run the model
-            // check once, by itself, as soon as Claude credentials exist.
-            if !auto_check_tried && cfg.ai.enabled && cfg.ai.chosen_by.starts_with("provisional") && crate::ai::has_credentials() && crate::aieval::last().is_null() {
+            // check once, by itself, as soon as there are credentials.
+            if !auto_check_tried && cfg.ai.enabled && cfg.ai.chosen_by.starts_with("provisional") && crate::provider::get(&cfg.ai.provider).has_credentials() && crate::aieval::last().is_null() {
                 auto_check_tried = true;
                 let s = shared.clone();
                 std::thread::spawn(move || {
@@ -287,16 +363,29 @@ pub fn run(shared: Arc<Shared>) {
             }
         }
 
-        if !active && seq.is_multiple_of(20) {
+        if !active && fulls.is_multiple_of(20) {
             crate::win::trim_working_set();
         }
 
-        // Sleep, but wake at once when someone opens the dashboard.
-        let spent = t0.elapsed();
-        let wait = Duration::from_millis(interval).saturating_sub(spent);
-        let (m, cv) = &shared.wake;
-        let g = m.lock().unwrap();
-        let (mut g, _) = cv.wait_timeout_while(g, wait, |woken| !*woken).unwrap();
-        *g = false;
+        shared.rest(every.saturating_sub(t0.elapsed()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn processes_are_read_no_more_than_needed() {
+        let ms = |update, active, widget| {
+            let cfg = Config { sample_ms_active: update, sample_ms_idle: 5000, ..Default::default() };
+            let (every, full) = pace(&cfg, active, widget);
+            (every.as_millis(), full.as_millis())
+        };
+        assert_eq!(ms(100, true, true), (100, 1000));
+        assert_eq!(ms(3000, true, false), (3000, 3000));
+        assert_eq!(ms(100, false, true), (100, 5000));
+        assert_eq!(ms(5000, false, true), (5000, 5000));
+        assert_eq!(ms(100, false, false), (5000, 5000));
     }
 }

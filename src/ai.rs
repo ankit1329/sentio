@@ -1,4 +1,4 @@
-//! Claude-written insights and digests. Calls run on one worker thread with a
+//! AI-written insights and digests. Calls run on one worker thread with a
 //! throwaway async runtime, so an idle monitor carries no network stack at all.
 //! Every call is checked against a monthly budget before it is sent.
 
@@ -7,20 +7,16 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use anthropic::types::beta::messages::{
-    BetaEffortLevel, BetaFallbacksParam, BetaJsonOutputFormat, BetaMessageParam, BetaOutputConfig,
-    MessageCreateParams,
-};
 use schemars::JsonSchema;
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::analysis;
-use crate::config::{price, AiConfig};
+use crate::config::AiConfig;
 use crate::digest::{self, DigestData};
 use crate::engine::Shared;
 use crate::model::*;
+use crate::provider::{self, call, Spend};
 use crate::store::data_dir;
 
 pub(crate) const INSIGHT_SYSTEM: &str = "You are the insight engine inside Sentio, a lightweight resource monitor on a Windows developer workstation. \
@@ -31,15 +27,13 @@ Actions must be concrete and safe: close, stop or limit something specific, or c
 Use only processes, projects and numbers present in the data; do not guess at causes the data does not show. \
 If nothing needs attention, say so in the headline and give at most one point. \
 severity is calm when nothing needs attention, watch when something is trending badly, act when the developer should do something now. \
-'memory' values are private commit (what counts toward the commit limit); 'faults' are hard page faults per second; 'io' is file and device I/O.";
+'memory' values are RAM in use, as Task Manager shows it, while commit_pct is how much memory Windows has promised against its limit, where allocations start to fail; 'faults' are hard page faults per second; 'io' is file and device I/O.";
 
 const DIGEST_SYSTEM: &str = "You write the resource digest for Sentio, a monitor on a Windows developer workstation running parallel AI coding sessions, builds, dev servers and browsers. \
 You receive per-minute aggregates for a period: system averages and peaks, minutes under CPU, memory and disk pressure, the heaviest apps and projects (core_min = CPU core-minutes used, mem_peak in bytes, io_total in bytes), and the incidents that fired. \
 Tell the developer what ate the machine and when it hurt, in plain words, with numbers from the data. \
 Group related consumers (for example a project's node, cargo and browser processes) when the data supports it. \
 Suggestions must follow from the data: a specific limit, exclusion, cap or habit. Use only names and numbers present in the data.";
-
-pub(crate) const NO_CREDENTIALS: &str = "No Claude credentials yet. Paste an API key in Settings, or run `ant auth login` and restart Sentio.";
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct Insight {
@@ -88,13 +82,6 @@ pub struct Usage {
     pub output_tokens: u64,
 }
 
-pub(crate) struct Spend {
-    pub input: u64,
-    pub output: u64,
-    pub cache_read: u64,
-    pub cache_write: u64,
-}
-
 enum Job {
     Insight { ctx: String, focus: String, key: Option<String>, source: String, reply: Option<Sender<Result<InsightOut, String>>> },
     Digest { data: DigestData, reply: Option<Sender<Result<Value, String>>> },
@@ -110,67 +97,13 @@ pub struct Ai {
     last_error: Arc<Mutex<Option<String>>>,
 }
 
-/// The SDK builds a client even with no credential, so look for one the way it would:
-/// an API key or token in the environment, or a login saved by `ant auth login`.
-/// A key saved for Sentio only (Settings › AI), in Windows Credential Manager so it is
-/// encrypted for this Windows user, and kept out of the environment so Claude Code
-/// does not pick it up. Read at most every 15 s.
-const CRED_TARGET: &str = "Sentio/Anthropic API key";
-static KEY_CACHE: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
-
-pub(crate) fn stored_key() -> Option<String> {
-    let mut c = KEY_CACHE.lock().unwrap();
-    if let Some((t, k)) = c.as_ref()
-        && t.elapsed() < Duration::from_secs(15) {
-            return k.clone();
-        }
-    let k = crate::win::cred_read(CRED_TARGET).map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    *c = Some((Instant::now(), k.clone()));
-    k
-}
-
-/// Saves (or, with an empty key, removes) the Sentio-only API key.
-pub fn set_key(key: &str) -> Result<(), String> {
-    let key = key.trim();
-    *KEY_CACHE.lock().unwrap() = None;
-    if key.is_empty() {
-        crate::win::cred_delete(CRED_TARGET);
-        return Ok(());
-    }
-    if !key.starts_with("sk-ant-") || key.len() < 24 || key.chars().any(char::is_whitespace) {
-        return Err("That does not look like an Anthropic API key (they start with sk-ant-).".into());
-    }
-    if crate::win::cred_write(CRED_TARGET, "anthropic", key) {
-        Ok(())
-    } else {
-        Err("Windows Credential Manager refused to save the key.".into())
-    }
-}
-
-/// `…abcd` for a saved key, so the page can show which one is in use.
-pub fn key_hint() -> Option<String> {
-    stored_key().map(|k| format!("…{}", &k[k.len().saturating_sub(4)..]))
-}
-pub(crate) fn has_credentials() -> bool {
-    if stored_key().is_some() {
-        return true;
-    }
-    let env = |k: &str| std::env::var(k).map(|v| !v.trim().is_empty()).unwrap_or(false);
-    if env("ANTHROPIC_API_KEY") || env("ANTHROPIC_AUTH_TOKEN") || env("ANTHROPIC_IDENTITY_TOKEN_FILE") || env("ANTHROPIC_IDENTITY_TOKEN") {
-        return true;
-    }
-    let home = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from).unwrap_or_default();
-    let dir = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| home.join(".config")).join("anthropic");
-    std::fs::read_dir(dir).map(|mut d| d.next().is_some()).unwrap_or(false)
-}
-
 fn month() -> String {
     chrono::Local::now().format("%Y-%m").to_string()
 }
 
 /// Adds one call's cost to this month's usage and persists it. Returns the cost in USD.
-fn record(usage: &Mutex<Usage>, model: &str, spend: &Spend) -> f64 {
-    let (pin, pout) = price(model);
+fn record(usage: &Mutex<Usage>, provider: &str, model: &str, spend: &Spend) -> f64 {
+    let (pin, pout) = provider::get(provider).price(model);
     let cost = (spend.input as f64 * pin + spend.output as f64 * pout + spend.cache_write as f64 * pin * 1.25 + spend.cache_read as f64 * pin * 0.1) / 1e6;
     let mut u = usage.lock().unwrap();
     if u.month != month() {
@@ -214,7 +147,7 @@ impl Ai {
 
     /// Applies new AI settings live; cached answers from another model are dropped.
     pub fn set_cfg(&self, c: AiConfig) {
-        let changed = { let old = self.cfg.read().unwrap(); old.model != c.model || old.effort != c.effort };
+        let changed = { let old = self.cfg.read().unwrap(); old.provider != c.provider || old.model != c.model || old.effort != c.effort };
         *self.cfg.write().unwrap() = c;
         if changed {
             self.cache.lock().unwrap().clear();
@@ -222,11 +155,12 @@ impl Ai {
     }
 
     pub fn record_spend(&self, model: &str, spend: &Spend) -> f64 {
-        record(&self.usage, model, spend)
+        record(&self.usage, &self.cfg().provider, model, spend)
     }
 
     pub fn status(&self) -> Value {
         let c = self.cfg();
+        let p = provider::get(&c.provider);
         let u = self.usage.lock().unwrap().clone();
         let spent = if u.month == month() { u.usd } else { 0.0 };
         json!({
@@ -239,8 +173,8 @@ impl Ai {
             "budget_usd": c.monthly_budget_usd,
             "spent_usd": (spent * 10000.0).round() / 10000.0,
             "calls": if u.month == month() { u.calls } else { 0 },
-            "credentials": has_credentials(),
-            "key_hint": key_hint(),
+            "credentials": p.has_credentials(),
+            "key_hint": p.key_hint(),
             "last_error": self.last_error.lock().unwrap().clone(),
             "latest": self.recent.lock().unwrap().back().cloned(),
         })
@@ -255,8 +189,9 @@ impl Ai {
         if !c.enabled {
             return Err("AI insights are off. Turn them on in Settings.".into());
         }
-        if !has_credentials() {
-            return Err(NO_CREDENTIALS.into());
+        let p = provider::get(&c.provider);
+        if !p.has_credentials() {
+            return Err(p.no_credentials());
         }
         let u = self.usage.lock().unwrap();
         if u.month == month() && u.usd >= c.monthly_budget_usd {
@@ -289,7 +224,7 @@ impl Ai {
             .unwrap()
             .send(Job::Insight { ctx, focus: focus.into(), key, source: source.into(), reply: Some(rtx) })
             .map_err(|_| "AI worker stopped".to_string())?;
-        let out = rrx.recv_timeout(Duration::from_secs(120)).map_err(|_| "Timed out waiting for Claude".to_string())??;
+        let out = rrx.recv_timeout(Duration::from_secs(120)).map_err(|_| "Timed out waiting for the AI".to_string())??;
         self.cache.lock().unwrap().insert(cache_key, (Instant::now(), out.clone()));
         Ok(out)
     }
@@ -330,7 +265,7 @@ impl Ai {
         self.check()?;
         let (rtx, rrx) = mpsc::channel();
         self.tx.lock().unwrap().send(Job::Digest { data: data.clone(), reply: Some(rtx) }).map_err(|_| "AI worker stopped".to_string())?;
-        let narrative = rrx.recv_timeout(Duration::from_secs(180)).map_err(|_| "Timed out waiting for Claude".to_string())??;
+        let narrative = rrx.recv_timeout(Duration::from_secs(180)).map_err(|_| "Timed out waiting for the AI".to_string())??;
         Ok(json!({ "data": data, "narrative": narrative }))
     }
 
@@ -357,8 +292,8 @@ fn worker(
         let t0 = Instant::now();
         match job {
             Job::Insight { ctx, focus, key, source, reply } => {
-                let res = call::<Insight>(&c.model, &c.effort, INSIGHT_SYSTEM, ctx).map(|(insight, spend)| {
-                    let cost = record(&usage, &c.model, &spend);
+                let res = call::<Insight>(provider::get(&c.provider), &c.model, &c.effort, INSIGHT_SYSTEM, ctx).map(|(insight, spend)| {
+                    let cost = record(&usage, &c.provider, &c.model, &spend);
                     InsightOut {
                         focus,
                         key,
@@ -387,8 +322,8 @@ fn worker(
             }
             Job::Digest { data, reply } => {
                 let input = serde_json::to_string(&data).unwrap_or_default();
-                let res = call::<Narrative>(&c.model, &c.effort, DIGEST_SYSTEM, input).map(|(n, spend)| {
-                    let cost = record(&usage, &c.model, &spend);
+                let res = call::<Narrative>(provider::get(&c.provider), &c.model, &c.effort, DIGEST_SYSTEM, input).map(|(n, spend)| {
+                    let cost = record(&usage, &c.provider, &c.model, &spend);
                     let v = json!({
                         "narrative": n, "model": c.model, "cost_usd": (cost * 10000.0).round() / 10000.0,
                         "at": now_ms() / 1000, "period": data.period, "key": data.key,
@@ -410,47 +345,6 @@ fn worker(
             }
         }
     }
-}
-
-pub(crate) fn call<T: DeserializeOwned + JsonSchema>(model: &str, effort: &str, system: &str, user: String) -> Result<(T, Spend), String> {
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-    rt.block_on(async move {
-        // The Sentio-only key wins; otherwise whatever the SDK finds (env, `ant auth login`).
-        let client = match stored_key() {
-            Some(k) => anthropic::Client::new(k),
-            None => anthropic::Client::from_env(),
-        }
-        .map_err(|e| format!("No Claude credentials ({e}). Add an API key in Settings › AI, or run `ant auth login`."))?;
-        let effort = match effort {
-            "high" => BetaEffortLevel::High,
-            "medium" => BetaEffortLevel::Medium,
-            _ => BetaEffortLevel::Low,
-        };
-        let mut params = MessageCreateParams::new(model, [BetaMessageParam::user(user)], 8000)
-            .system(system)
-            .output_config(BetaOutputConfig::new().effort(effort).format(BetaJsonOutputFormat::for_type::<T>()));
-        // Haiku has no server-side fallback; the other models do.
-        if !model.starts_with("claude-haiku") {
-            params = params.add_beta("server-side-fallback-2026-07-01").fallbacks(BetaFallbacksParam::Default);
-        }
-        let msg = client.beta().messages().create(params).await.map_err(|e| {
-            let text = format!("Claude API error: {e}");
-            if text.contains("401") || text.contains("authentication") {
-                format!("Claude rejected the credentials. Check the API key in Settings. ({e})")
-            } else {
-                text
-            }
-        })?;
-        let u = &msg.usage;
-        let spend = Spend {
-            input: u.input_tokens as u64,
-            output: u.output_tokens as u64,
-            cache_read: u.cache_read_input_tokens.unwrap_or(0) as u64,
-            cache_write: u.cache_creation_input_tokens.unwrap_or(0) as u64,
-        };
-        let parsed = msg.parse_output::<T>().map_err(|e| format!("Claude gave no usable answer: {e}"))?;
-        Ok((parsed, spend))
-    })
 }
 
 /// The compact JSON an insight is written from (~1–3k tokens).
@@ -502,13 +396,13 @@ pub(crate) fn context(shared: &Shared, focus: &str, key: Option<&str>, mode: Mod
             members.sort_by(|a, b| (b.cpu * 1e9 + b.private as f64).total_cmp(&(a.cpu * 1e9 + a.private as f64)));
             focus_group = json!({
                 "name": g.label, "kind": g.kind, "procs": g.count,
-                "cpu_pct": r1(g.cpu), "memory": bytes(g.private as f64), "io_per_s": bytes(g.io),
+                "cpu_pct": r1(g.cpu), "memory": bytes(g.ram as f64), "committed": bytes(g.private as f64), "io_per_s": bytes(g.io),
                 "faults_per_s": r1(g.faults), "handles": g.handles, "tcp": g.conns, "listening": g.listen,
                 "cpu_trend_10min": hist.spark(mode, &g.key, Res::Cpu).iter().step_by(6).map(|v| v.round()).collect::<Vec<_>>(),
                 "memory_mb_trend_10min": hist.spark(mode, &g.key, Res::Memory).iter().step_by(6).map(|v| v.round()).collect::<Vec<_>>(),
                 "members": members.iter().take(12).map(|p| json!({
                     "pid": p.pid, "name": p.label, "project": p.project, "cpu_pct": r1(p.cpu),
-                    "memory": bytes(p.private as f64), "io_per_s": bytes(p.io()), "handles": p.handles,
+                    "memory": bytes(p.ram as f64), "io_per_s": bytes(p.io()), "handles": p.handles,
                     "age_min": (now_ms() / 1000).saturating_sub(p.started) / 60, "idle_min": p.idle_secs / 60, "listening": p.listen,
                 })).collect::<Vec<_>>(),
             });
@@ -522,16 +416,16 @@ pub(crate) fn context(shared: &Shared, focus: &str, key: Option<&str>, mode: Mod
         "now": {
             "headline": s.headline.text,
             "cpu_pct": r1(sys.cpu.util), "cpu_clock_pct_of_base": r1(sys.cpu.perf), "cpu_queue": r1(sys.cpu.queue), "busiest_core_pct": r1(sys.cpu.max_core),
-            "commit_gb": gb(sys.mem.commit), "commit_pct": r1(sys.commit_pct()), "ram_available_gb": gb(sys.mem.avail),
+            "commit_gb": gb(sys.mem.commit), "commit_pct": r1(sys.commit_pct()), "ram_used_pct": r1(sys.ram_pct()), "ram_available_gb": gb(sys.mem.avail), "cpu_temp_c": sys.cpu.temp.map(r1),
             "hard_fault_reads_per_s": r1(sys.mem.page_reads_s),
-            "disks": sys.disks.iter().map(|d| json!({"disk": d.name, "busy_pct": r1(d.active), "latency_ms": r1(d.latency_ms), "queue": r1(d.queue)})).collect::<Vec<_>>(),
+            "disks": sys.disks.iter().map(|d| json!({"disk": d.name, "busy_pct": r1(d.active), "latency_ms": r1(d.latency_ms), "queue": r1(d.queue), "read_per_s": bytes(d.read_bps), "write_per_s": bytes(d.write_bps)})).collect::<Vec<_>>(),
             "volumes": sys.volumes.iter().map(|v| json!({"drive": v.mount, "free_gb": gb(v.free), "total_gb": gb(v.total)})).collect::<Vec<_>>(),
-            "gpu_pct": r1(sys.gpu.util),
+            "gpu_pct": r1(sys.gpu.util), "video_memory": bytes(sys.gpu.vram as f64),
             "net_in_per_s": bytes(sys.net.rx_bps), "net_out_per_s": bytes(sys.net.tx_bps),
             "tcp_established": sys.net.established, "tcp_time_wait": sys.net.time_wait,
             "processes": sys.counts.processes, "handles": sys.counts.handles,
         },
-        "trend_10min": {"cpu_pct": trend(|p| p.cpu), "commit_pct": trend(|p| p.commit), "disk_busy_pct": trend(|p| p.disk), "disk_latency_ms": trend(|p| p.lat)},
+        "trend_10min": {"cpu_pct": trend(|p| p.cpu), "ram_used_pct": trend(|p| 100.0 - p.avail), "commit_pct": trend(|p| p.commit), "disk_busy_pct": trend(|p| p.disk), "disk_latency_ms": trend(|p| p.lat)},
         "findings": s.findings.iter().map(|f| json!({"level": f.level, "title": f.title, "detail": f.detail, "culprits": f.culprits, "active_min": (now_ms()/1000).saturating_sub(f.since) / 60})).collect::<Vec<_>>(),
         "top_by_app": tops,
         "top_projects": projects,

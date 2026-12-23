@@ -2,8 +2,9 @@
 //!
 //!   sentio            start the background service if needed and open the dashboard
 //!   sentio top        what is using the machine right now (text; --json, --mode, --top)
-//!   sentio insight    ask Claude what matters right now (optional focus: cpu, memory, io…)
+//!   sentio insight    ask the AI what matters right now (optional focus: cpu, memory, io…)
 //!   sentio digest     today's digest (or `hour`); --generate writes the narrative
+//!   sentio widget     show, hide or reset the floating widget (on | off | reset)
 //!   sentio status     service, overhead and AI budget
 //!   sentio stop       stop the background service
 //!   sentio serve      run the service in the foreground
@@ -18,10 +19,14 @@ mod desktop;
 mod digest;
 mod engine;
 mod model;
+mod paint;
 mod popup;
+mod provider;
 mod report;
 mod server;
+mod stats;
 mod store;
+mod widget;
 mod win;
 
 use std::io::{Read, Write};
@@ -97,6 +102,34 @@ fn main() {
             }
             // The saved port, which may be the new one.
             if ensure_running(&Config::load()) { 0 } else { 1 }
+        }
+        "widget" => {
+            let body = match args.get(1).map(String::as_str) {
+                Some("on") | None => json!({"enabled": true}),
+                Some("off") => json!({"enabled": false}),
+                Some("reset") => json!({"enabled": true, "reset": true}),
+                Some(other) => {
+                    eprintln!("unknown option '{other}': use on, off or reset");
+                    std::process::exit(1);
+                }
+            };
+            if !ensure_running(&cfg) {
+                std::process::exit(1);
+            }
+            if !cfg.ui.tray {
+                eprintln!("The widget needs the tray: turn on \"Tray icon and popup\" in Settings and restart.");
+                std::process::exit(1);
+            }
+            match http(&cfg, "POST", "/api/widget", Some(&body.to_string())).and_then(|b| serde_json::from_str::<Value>(&b).ok()) {
+                Some(v) if v.get("error").is_none() => {
+                    println!("Widget {}", if v["widget"]["enabled"] == true { "shown" } else { "hidden" });
+                    0
+                }
+                _ => {
+                    eprintln!("no answer from Sentio");
+                    1
+                }
+            }
         }
         "ai-check" => {
             if !ensure_running(&cfg) {
@@ -192,7 +225,7 @@ fn main() {
                 eprintln!("unknown command '{other}'\n");
             }
             println!(
-                "Sentio — lightweight resource monitor (double-click Sentio.exe; this is the command line)\n\n  sentio                 open the popup (starts the service); sentio dashboard for the browser view\n  sentio top [--mode app|project|process] [--top N] [--json]\n  sentio insight [overall|cpu|memory|io|gpu|faults|handles|net] [--fresh]\n  sentio digest [day|hour] [--date YYYY-MM-DD] [--generate]\n  sentio status | start | stop | restart | serve\n  sentio ai-check [--yes] [--apply]   find the cheapest model and effort that still gives good insights\n  sentio install [--no-autostart]    per-user install: PATH, Start Menu, start at login\n  sentio uninstall [--purge]         remove it (--purge also deletes %USERPROFILE%\\.sentio)\n\nConfig: %USERPROFILE%\\.sentio\\config.json"
+                "Sentio — lightweight resource monitor (double-click Sentio.exe; this is the command line)\n\n  sentio                 open the popup (starts the service); sentio dashboard for the browser view\n  sentio top [--mode app|project|process] [--top N] [--json]\n  sentio insight [overall|cpu|memory|io|gpu|faults|handles|net] [--fresh]\n  sentio digest [day|hour] [--date YYYY-MM-DD] [--generate]\n  sentio status | start | stop | restart | serve\n  sentio widget [on|off|reset]       the small floating widget (reset puts it back in its corner)\n  sentio ai-check [--yes] [--apply]   find the cheapest model and effort that still gives good insights\n  sentio install [--no-autostart]    per-user install: PATH, Start Menu, start at login\n  sentio uninstall [--purge]         remove it (--purge also deletes %USERPROFILE%\\.sentio)\n\nConfig: %USERPROFILE%\\.sentio\\config.json"
             );
             if help { 0 } else { 1 }
         }
@@ -404,7 +437,9 @@ fn uninstall(cfg: &Config, purge: bool) -> i32 {
     powershell(&script);
     if purge {
         // A key pasted into Settings lives in Credential Manager, not in the data folder.
-        let _ = ai::set_key("");
+        for p in provider::ALL {
+            let _ = p.set_key("");
+        }
     }
     // The running exe may live in the folder: delete it after this process exits.
     let mut cmd = format!("ping -n 3 127.0.0.1 >nul & rmdir /s /q \"{}\"", dir.display());
@@ -459,9 +494,9 @@ fn status(cfg: &Config) -> i32 {
 /// `sentio top` without the service: two samples a second apart, no history.
 fn oneshot(mode: Mode, n: usize) -> Value {
     let mut c = collector::Collector::new();
-    c.sample(true);
+    c.sample(true, true);
     std::thread::sleep(Duration::from_millis(1000));
-    let (sys, procs) = c.sample(true);
+    let (sys, procs) = c.sample(true, true);
     let apps = analysis::group(&procs, Mode::App);
     let groups = if mode == Mode::App { apps.clone() } else { analysis::group(&procs, mode) };
     let headline = analysis::headline(&sys, &apps, &[]);
