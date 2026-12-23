@@ -773,6 +773,16 @@ pub fn trim_working_set() {
     }
 }
 
+/// Processor time so far, idle and in all, over all cores.
+pub fn processor_times() -> Option<(u64, u64)> {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetSystemTimes;
+    let (mut idle, mut kernel, mut user): (FILETIME, FILETIME, FILETIME) = unsafe { zeroed() };
+    let n = |f: FILETIME| (f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64;
+    // the kernel's time includes the idle time
+    (unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) } != 0).then(|| (n(idle), n(kernel) + n(user)))
+}
+
 pub fn uptime_secs() -> u64 {
     unsafe { GetTickCount64() / 1000 }
 }

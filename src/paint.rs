@@ -579,7 +579,8 @@ impl Canvas {
         let mut font = null_mut();
         for name in own.iter().chain(names) {
             unsafe {
-                if GdipCreateFontFamilyFromName(wide(name).as_ptr(), null_mut(), &mut family) != 0 {
+                family = font_family(name, style == FontStyleBold);
+                if family.is_null() {
                     continue;
                 }
                 // Some fonts exist only in bold, or only without it.
@@ -832,6 +833,72 @@ impl Canvas {
     }
 }
 
+/// The installed font files by the full name of the font in them, lower case.
+fn font_files() -> HashMap<String, String> {
+    use windows_sys::Win32::System::Registry::*;
+    let mut files = HashMap::new();
+    let folder = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()) + "\\Fonts\\";
+    // the machine's, then the user's own
+    for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+        unsafe {
+            let mut key = null_mut();
+            if RegOpenKeyExW(root, wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts").as_ptr(), 0, KEY_READ, &mut key) != 0 {
+                continue;
+            }
+            for i in 0.. {
+                let (mut name, mut data) = ([0u16; 512], [0u16; 1024]);
+                let (mut n, mut size, mut kind) = (name.len() as u32, size_of_val(&data) as u32, 0);
+                match RegEnumValueW(key, i, name.as_mut_ptr(), &mut n, null_mut(), &mut kind, data.as_mut_ptr() as *mut u8, &mut size) {
+                    0 if kind == REG_SZ => {}
+                    0 | 234 => continue, // something else, or too long to be a font
+                    _ => break,
+                }
+                let end = data.iter().position(|&c| c == 0).unwrap_or(data.len());
+                let file = String::from_utf16_lossy(&data[..end]);
+                let file = if file.contains('\\') { file } else { folder.clone() + &file };
+                // "Cambria & Cambria Math (TrueType)"
+                let name = String::from_utf16_lossy(&name[..n as usize]).to_lowercase();
+                for one in name.split(" (").next().unwrap_or("").split(" & ") {
+                    files.insert(one.trim_end_matches(" regular").to_string(), file.clone());
+                }
+            }
+            RegCloseKey(key);
+        }
+    }
+    files
+}
+
+/// A font by name, or null. Asking GDI+ for an installed one makes it open every font there
+/// is, which can take many seconds on a busy machine, so it gets just the file instead; it
+/// looks for itself only when that does not work out.
+fn font_family(name: &str, bold: bool) -> *mut GpFontFamily {
+    use std::sync::Mutex;
+    /// Collections with one file each (as addresses; they are kept for good), 0 for none.
+    static OPENED: Mutex<Option<HashMap<(String, bool), usize>>> = Mutex::new(None);
+    static FILES: std::sync::OnceLock<HashMap<String, String>> = std::sync::OnceLock::new();
+    let mut opened = OPENED.lock().unwrap();
+    let collection = *opened.get_or_insert_default().entry((name.to_string(), bold)).or_insert_with(|| {
+        let files = FILES.get_or_init(font_files);
+        let name = name.to_lowercase();
+        // One file has every cut of Windows 11's own typeface.
+        let name = if name.starts_with("segoe ui variable") { "segoe ui variable" } else { &name };
+        let real = if bold { files.get(&format!("{name} bold")) } else { None };
+        let Some(file) = real.or_else(|| files.get(name)) else { return 0 };
+        let mut c = null_mut();
+        unsafe { (GdipNewPrivateFontCollection(&mut c) == 0 && GdipPrivateAddFontFile(c, wide(file).as_ptr()) == 0) as usize * c as usize }
+    });
+    let mut family = null_mut();
+    unsafe {
+        if collection == 0 || GdipCreateFontFamilyFromName(wide(name).as_ptr(), collection as *mut GpFontCollection, &mut family) != 0 {
+            family = null_mut();
+            if GdipCreateFontFamilyFromName(wide(name).as_ptr(), null_mut(), &mut family) != 0 {
+                return null_mut();
+            }
+        }
+    }
+    family
+}
+
 /// The names of every font installed, for Settings.
 pub fn installed_fonts() -> Vec<String> {
     start();
@@ -897,6 +964,29 @@ mod tests {
             }
         }
         assert!(installed_fonts().iter().any(|n| n == "Segoe UI"));
+    }
+
+    #[test]
+    fn fonts_from_their_files_look_the_same() {
+        start();
+        let files = font_files();
+        for (name, bold) in [("Segoe UI", false), ("Segoe UI", true), ("Segoe UI Semibold", false), ("Consolas", false), ("Consolas", true), ("Cambria", true)] {
+            assert!(files.contains_key(&(name.to_lowercase() + if bold { " bold" } else { "" })), "{name}");
+            let draw = |family: *mut GpFontFamily| unsafe {
+                let c = Canvas::new(200, 40).unwrap();
+                let (mut font, mut brush) = (null_mut(), null_mut());
+                assert_eq!(GdipCreateFont(family, 20.0, if bold { FontStyleBold } else { 0 }, UnitPixel, &mut font), 0, "{name}");
+                GdipCreateSolidFill(0xFFFFFFFF, &mut brush);
+                let room = RectF { X: 0.0, Y: 0.0, Width: 200.0, Height: 40.0 };
+                GdipDrawString(c.g, wide("CPU 42.7%").as_ptr(), -1, font, &room, null_mut(), brush as *mut GpBrush);
+                GdipFlush(c.g, FlushIntentionSync);
+                std::slice::from_raw_parts(c.bits, 200 * 40).to_vec()
+            };
+            let mut system = null_mut();
+            assert_eq!(unsafe { GdipCreateFontFamilyFromName(wide(name).as_ptr(), null_mut(), &mut system) }, 0);
+            let ours = draw(font_family(name, bold));
+            assert!(ours.iter().any(|&p| p != 0) && ours == draw(system), "{name} bold {bold}");
+        }
     }
 
     #[test]

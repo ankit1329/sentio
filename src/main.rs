@@ -494,6 +494,7 @@ fn status(cfg: &Config) -> i32 {
 /// `sentio top` without the service: two samples a second apart, no history.
 fn oneshot(mode: Mode, n: usize) -> Value {
     let mut c = collector::Collector::new();
+    c.wait_for_counters();
     c.sample(true, true);
     std::thread::sleep(Duration::from_millis(1000));
     let (sys, procs) = c.sample(true, true);

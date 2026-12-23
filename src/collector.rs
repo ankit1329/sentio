@@ -2,6 +2,7 @@
 //! whoever keeps them. Rates come from deltas against the previous tick.
 
 use std::collections::HashMap;
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -59,10 +60,48 @@ impl Known {
     }
 }
 
+/// What only Windows' performance counters know. The first one a program opens can take many
+/// seconds, so they are opened aside and join in when ready; there are readings without them.
+struct Counters {
+    cpu: Option<Pdh>,
+    gpu: Option<Pdh>,
+    thermal: Option<Pdh>,
+}
+
+impl Counters {
+    fn open() -> Counters {
+        let cpu = cpu_counters(true);
+        let gpu = Pdh::new().map(|mut p| {
+            p.add("eng", r"\GPU Engine(*)\Utilization Percentage");
+            p.add("ded", r"\GPU Adapter Memory(*)\Dedicated Usage");
+            p.add("shr", r"\GPU Adapter Memory(*)\Shared Usage");
+            p.collect();
+            p
+        });
+        let thermal = Pdh::new().and_then(|mut p| p.add("temp", r"\Thermal Zone Information(*)\High Precision Temperature").then_some(p));
+        Counters { cpu, gpu, thermal }
+    }
+}
+
+/// `cores`: also how busy each core is.
+fn cpu_counters(cores: bool) -> Option<Pdh> {
+    let mut p = Pdh::new()?;
+    p.add("cpu_util", r"\Processor Information(_Total)\% Processor Utility");
+    p.add("cpu_perf", r"\Processor Information(_Total)\% Processor Performance");
+    if cores {
+        p.add("cpu_cores", r"\Processor Information(*)\% Processor Utility");
+    }
+    p.collect();
+    Some(p)
+}
+
 /// The machine's own counters. Full samples and the quick readings between them each have
 /// their own, so each averages over its own interval.
+#[derive(Default)]
 struct Meters {
     cpu: Option<Pdh>,
+    /// Idle and total processor time, which stand in until `cpu` is there.
+    times: Option<(u64, u64)>,
     net: NetMeter,
     disks: DiskMeter,
     /// Page reads and pages read, and when.
@@ -72,20 +111,6 @@ struct Meters {
 }
 
 impl Meters {
-    /// `cores`: also say how busy the busiest core is.
-    fn new(cores: bool) -> Meters {
-        let cpu = Pdh::new().map(|mut p| {
-            p.add("cpu_util", r"\Processor Information(_Total)\% Processor Utility");
-            p.add("cpu_perf", r"\Processor Information(_Total)\% Processor Performance");
-            if cores {
-                p.add("cpu_cores", r"\Processor Information(*)\% Processor Utility");
-            }
-            p.collect();
-            p
-        });
-        Meters { cpu, net: NetMeter::default(), disks: DiskMeter::default(), paging: None, last: None }
-    }
-
     /// Reads what is in `needs`; the rest of `sys` stays as it was. After a pause longer than
     /// `longest` the counters would average over all of it: they only start afresh then.
     fn read(&mut self, sys: &mut System, needs: u8, longest: Duration) {
@@ -99,6 +124,11 @@ impl Meters {
                 let cores = p.array("cpu_cores").into_iter().filter(|(n, _)| !n.contains("_Total")).map(|(_, v)| v.min(100.0));
                 sys.cpu.max_core = cores.reduce(f64::max).unwrap_or(sys.cpu.max_core);
             }
+        } else if let Some((idle, total)) = win::processor_times()
+            && let Some((i, t)) = self.times.replace((idle, total)).filter(|x| going && total > x.1)
+        {
+            sys.cpu.util = (100.0 - 100.0 * idle.saturating_sub(i) as f64 / (total - t) as f64).clamp(0.0, 100.0);
+            sys.cpu.max_core = sys.cpu.util;
         }
         if needs & need::NET != 0 {
             let rates = self.net.sample();
@@ -128,6 +158,8 @@ impl Meters {
 }
 
 pub struct Collector {
+    /// The counters, while they are being opened.
+    opening: Option<Receiver<Counters>>,
     snap: ProcessSnapshotter,
     meters: Meters,
     /// For readings between two full samples.
@@ -151,6 +183,8 @@ pub struct Collector {
     /// None on machines without a sensor Windows can read.
     thermal: Option<Pdh>,
     thermal_t: Option<Instant>,
+    /// The tick the sensor joined in.
+    thermal_from: u64,
     temp: Option<f64>,
     base_mhz: f64,
     card_memory: u64,
@@ -163,18 +197,14 @@ pub struct Collector {
 
 impl Collector {
     pub fn new() -> Self {
-        let gpu = Pdh::new().map(|mut p| {
-            p.add("eng", r"\GPU Engine(*)\Utilization Percentage");
-            p.add("ded", r"\GPU Adapter Memory(*)\Dedicated Usage");
-            p.add("shr", r"\GPU Adapter Memory(*)\Shared Usage");
-            p.collect();
-            p
-        });
+        let (done, opening) = channel();
+        let _ = std::thread::Builder::new().name("counters".into()).spawn(move || _ = done.send(Counters::open()));
         Self {
+            opening: Some(opening),
             snap: ProcessSnapshotter::new(),
-            meters: Meters::new(true),
+            meters: Meters::default(),
             quick: None,
-            gpu,
+            gpu: None,
             known: HashMap::new(),
             prev_t: None,
             projects: ProjectResolver::new(),
@@ -189,8 +219,9 @@ impl Collector {
             tcp_buf: Vec::new(),
             ram: win::ram_and_cache(),
             ram_t: Instant::now(),
-            thermal: Pdh::new().and_then(|mut p| p.add("temp", r"\Thermal Zone Information(*)\High Precision Temperature").then_some(p)),
+            thermal: None,
             thermal_t: None,
+            thermal_from: 0,
             temp: None,
             base_mhz: win::base_mhz(),
             card_memory: win::card_memory(),
@@ -201,10 +232,30 @@ impl Collector {
         }
     }
 
+    /// Waits for the counters, when the very first readings must be complete.
+    pub fn wait_for_counters(&mut self) {
+        if let Some(c) = self.opening.take().and_then(|o| o.recv().ok()) {
+            self.join(c);
+        }
+    }
+
+    fn join(&mut self, c: Counters) {
+        (self.meters.cpu, self.gpu, self.thermal) = (c.cpu, c.gpu, c.thermal);
+        self.thermal_from = self.tick;
+    }
+
     /// `watched`: someone is looking. Otherwise the slow-changing parts (GPU engines,
     /// TCP table, project folders) are refreshed less often; `gpu` asks for that one anyway.
     pub fn sample(&mut self, watched: bool, gpu: bool) -> (System, Vec<Proc>) {
         self.tick += 1;
+        match self.opening.as_ref().map(|o| o.try_recv()) {
+            Some(Ok(c)) => {
+                self.opening = None;
+                self.join(c);
+            }
+            Some(Err(TryRecvError::Disconnected)) => self.opening = None,
+            _ => {}
+        }
         let now = Instant::now();
         let dt = self.prev_t.map(|t| now.duration_since(t).as_secs_f64()).unwrap_or(0.0);
         self.prev_t = Some(now);
@@ -351,7 +402,12 @@ impl Collector {
     /// only what is in `needs`.
     pub fn quick(&mut self, sys: &mut System, needs: u8) {
         let now = Instant::now();
-        self.quick.get_or_insert_with(|| Meters::new(false)).read(sys, needs, Duration::from_secs(6));
+        let quick = self.quick.get_or_insert_default();
+        if quick.cpu.is_none() && self.meters.cpu.is_some() {
+            // its readings so far say nothing about these
+            (quick.cpu, quick.last) = (cpu_counters(false), None);
+        }
+        quick.read(sys, needs, Duration::from_secs(6));
         // Windows needs a moment to say anything useful about the GPU, and asking costs the most.
         if needs & need::GPU != 0 && self.gpu_t.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(450)) {
             self.sample_gpu();
@@ -378,7 +434,7 @@ impl Collector {
                 p.collect();
                 // tenths of a kelvin; the hottest zone is the one that matters
                 self.temp = p.array("temp").into_iter().map(|x| x.1 / 10.0 - 273.15).filter(|c| (1.0..130.0).contains(c)).reduce(f64::max);
-                if self.temp.is_none() && self.tick > 5 {
+                if self.temp.is_none() && self.tick > self.thermal_from + 5 {
                     self.thermal = None;
                 }
             }
