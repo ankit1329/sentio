@@ -1,119 +1,153 @@
-//! Samples the machine. One tick = one kernel process snapshot + a handful of PDH
-//! counters + the TCP table. Rates come from deltas against the previous tick.
+//! Samples the machine. One tick = one kernel process snapshot + a few counters asked of
+//! whoever keeps them. Rates come from deltas against the previous tick.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::classify::{self, ProjectResolver};
 use crate::model::*;
-use crate::win::{self, NetMeter, Pdh, ProcessSnapshotter, TcpSummary};
+use crate::stats::need;
+use crate::win::{self, DiskMeter, NetMeter, Pdh, ProcRaw, ProcessSnapshotter, TcpSummary};
 
-struct Prev {
+/// What stays true of a process while it lives, and its counters at the last sample. Kept
+/// so that a sample only does the sums that change.
+struct Known {
     create_time: i64,
     cpu_time: i64,
     io_read: u64,
     io_write: u64,
     faults: u32,
     last_active: Instant,
-}
-
-#[derive(Clone, Default)]
-struct Detail {
-    context: Option<String>,
-    own_project: Option<String>,
+    name: Arc<str>,
+    /// Lower case, without ".exe".
+    stem: String,
+    family: Arc<str>,
+    label: Arc<str>,
+    dev: bool,
+    helper: bool,
+    context: Option<Arc<str>>,
+    own_project: Option<Arc<str>>,
     fetched: Option<Instant>,
+    /// Its place in the last sample, and which one that was.
+    index: usize,
+    tick: u64,
 }
 
-fn tr(label: &str, t: Instant) {
-    if std::env::var_os("SENTIO_TRACE").is_some() {
-        eprintln!("[trace] {label}: {} ms", t.elapsed().as_millis());
+impl Known {
+    fn new(r: &ProcRaw, name: String, now: Instant) -> Known {
+        let stem = classify::stem(&name);
+        Known {
+            create_time: r.create_time,
+            cpu_time: r.cpu_time,
+            io_read: r.io_read,
+            io_write: r.io_write,
+            faults: r.hard_faults,
+            last_active: now,
+            family: classify::family(&stem, &name).into(),
+            label: name.trim_end_matches(".exe").into(),
+            dev: classify::is_dev(&stem),
+            helper: classify::is_helper(&stem),
+            name: name.into(),
+            stem,
+            context: None,
+            own_project: None,
+            fetched: None,
+            index: 0,
+            tick: 0,
+        }
     }
 }
 
-fn add_disk_and_paging(p: &mut Pdh) {
-    p.add("page_reads", r"\Memory\Page Reads/sec");
-    p.add("pages_in", r"\Memory\Pages Input/sec");
-    p.add("d_lat", r"\PhysicalDisk(*)\Avg. Disk sec/Transfer");
-    p.add("d_idle", r"\PhysicalDisk(*)\% Idle Time");
-    p.add("d_queue", r"\PhysicalDisk(*)\Current Disk Queue Length");
-    p.add("d_read", r"\PhysicalDisk(*)\Disk Read Bytes/sec");
-    p.add("d_write", r"\PhysicalDisk(*)\Disk Write Bytes/sec");
+/// The machine's own counters. Full samples and the quick readings between them each have
+/// their own, so each averages over its own interval.
+struct Meters {
+    cpu: Option<Pdh>,
+    net: NetMeter,
+    disks: DiskMeter,
+    /// Page reads and pages read, and when.
+    paging: Option<(u32, u32, Instant)>,
+    /// When it last ran, and for what.
+    last: Option<(Instant, u8)>,
 }
 
-/// CPU, paging and disks from a query that has just been collected.
-fn read_counters(p: &mut Pdh, sys: &mut System) {
-    sys.cpu.util = p.value("cpu_util").unwrap_or(0.0).min(100.0);
-    sys.cpu.perf = p.value("cpu_perf").unwrap_or(100.0);
-    sys.mem.page_reads_s = p.value("page_reads").unwrap_or(0.0);
-    sys.mem.pages_in_s = p.value("pages_in").unwrap_or(0.0);
-
-    let lat = p.array("d_lat");
-    let idle = p.array("d_idle");
-    let dq = p.array("d_queue");
-    let rd = p.array("d_read");
-    let wr = p.array("d_write");
-    let find = |v: &Vec<(String, f64)>, n: &str| v.iter().find(|(k, _)| k == n).map(|x| x.1).unwrap_or(0.0);
-    sys.disks = lat
-        .iter()
-        .filter(|(name, _)| name != "_Total")
-        .map(|(name, l)| Disk {
-            name: disk_name(name),
-            latency_ms: l * 1000.0,
-            active: (100.0 - find(&idle, name)).clamp(0.0, 100.0),
-            queue: find(&dq, name),
-            read_bps: find(&rd, name),
-            write_bps: find(&wr, name),
-        })
-        .collect();
-}
-
-fn memory(perf: &win::PerfInfo) -> Mem {
-    Mem {
-        total: perf.phys_total,
-        avail: perf.phys_avail,
-        commit: perf.commit_total,
-        commit_limit: perf.commit_limit,
-        commit_peak: perf.commit_peak,
-        cache: perf.system_cache,
-        kernel_paged: perf.kernel_paged,
-        kernel_nonpaged: perf.kernel_nonpaged,
-        ..Default::default()
+impl Meters {
+    /// `cores`: also say how busy the busiest core is.
+    fn new(cores: bool) -> Meters {
+        let cpu = Pdh::new().map(|mut p| {
+            p.add("cpu_util", r"\Processor Information(_Total)\% Processor Utility");
+            p.add("cpu_perf", r"\Processor Information(_Total)\% Processor Performance");
+            if cores {
+                p.add("cpu_cores", r"\Processor Information(*)\% Processor Utility");
+            }
+            p.collect();
+            p
+        });
+        Meters { cpu, net: NetMeter::default(), disks: DiskMeter::default(), paging: None, last: None }
     }
-}
 
-fn counts(perf: &win::PerfInfo) -> Counts {
-    Counts { processes: perf.processes, threads: perf.threads, handles: perf.handles }
-}
-
-/// PDH names physical disks "0 C:" or "1 D: E:"; show the drive letters.
-fn disk_name(instance: &str) -> String {
-    match instance.split_once(' ') {
-        Some((_, letters)) => letters.to_string(),
-        None => format!("Disk {instance}"),
+    /// Reads what is in `needs`; the rest of `sys` stays as it was. After a pause longer than
+    /// `longest` the counters would average over all of it: they only start afresh then.
+    fn read(&mut self, sys: &mut System, needs: u8, longest: Duration) {
+        let now = Instant::now();
+        let going = self.last.replace((now, needs)).is_some_and(|(t, had)| now.duration_since(t) < longest && needs & !had == 0);
+        if let Some(p) = self.cpu.as_mut() {
+            p.collect();
+            if going {
+                sys.cpu.util = p.value("cpu_util").unwrap_or(0.0).min(100.0);
+                sys.cpu.perf = p.value("cpu_perf").unwrap_or(100.0);
+                let cores = p.array("cpu_cores").into_iter().filter(|(n, _)| !n.contains("_Total")).map(|(_, v)| v.min(100.0));
+                sys.cpu.max_core = cores.reduce(f64::max).unwrap_or(sys.cpu.max_core);
+            }
+        }
+        if needs & need::NET != 0 {
+            let rates = self.net.sample();
+            if going {
+                (sys.net.rx_bps, sys.net.tx_bps) = rates;
+            }
+        }
+        if needs & need::DISK != 0 {
+            let rates = self.disks.sample();
+            if going {
+                sys.disks = rates
+                    .into_iter()
+                    .map(|d| Disk { name: d.name, active: d.active, latency_ms: d.latency_ms, queue: d.queue, read_bps: d.read_bps, write_bps: d.write_bps })
+                    .collect();
+            }
+        }
+        if let Some(m) = win::memory_now() {
+            (sys.mem.avail, sys.mem.commit, sys.mem.commit_limit, sys.mem.commit_peak) = (m.avail, m.commit, m.commit_limit, m.commit_peak);
+            (sys.mem.kernel_paged, sys.mem.kernel_nonpaged) = (m.kernel_paged, m.kernel_nonpaged);
+            if let Some((reads, pages, t)) = self.paging.replace((m.page_reads, m.pages_in, now)).filter(|_| going) {
+                let dt = now.duration_since(t).as_secs_f64().max(1e-3);
+                sys.mem.page_reads_s = m.page_reads.wrapping_sub(reads) as f64 / dt;
+                sys.mem.pages_in_s = m.pages_in.wrapping_sub(pages) as f64 / dt;
+            }
+        }
     }
 }
 
 pub struct Collector {
     snap: ProcessSnapshotter,
-    pdh: Option<Pdh>,
+    meters: Meters,
+    /// For readings between two full samples.
+    quick: Option<Meters>,
     gpu: Option<Pdh>,
-    prev: HashMap<u32, Prev>,
+    known: HashMap<u32, Known>,
     prev_t: Option<Instant>,
-    details: HashMap<(u32, i64), Detail>,
     projects: ProjectResolver,
     ncpu: usize,
     vols: Vec<Volume>,
     vols_t: Option<Instant>,
     gpu_last: HashMap<u32, f64>,
     gpu_sys: Gpu,
-    net: NetMeter,
+    gpu_t: Option<Instant>,
     tcp: TcpSummary,
     tcp_t: Option<Instant>,
-    /// For readings between two full samples, so those keep their own averages.
-    quick: Option<Pdh>,
-    quick_net: NetMeter,
-    quick_t: Option<Instant>,
-    gpu_t: Option<Instant>,
+    tcp_buf: Vec<u32>,
+    /// RAM installed and used as file cache.
+    ram: (u64, u64),
+    ram_t: Instant,
     /// None on machines without a sensor Windows can read.
     thermal: Option<Pdh>,
     thermal_t: Option<Instant>,
@@ -129,18 +163,6 @@ pub struct Collector {
 
 impl Collector {
     pub fn new() -> Self {
-        let t_new = Instant::now();
-        let ncpu = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-        let pdh = Pdh::new().map(|mut p| {
-            p.add("cpu_util", r"\Processor Information(_Total)\% Processor Utility");
-            p.add("cpu_perf", r"\Processor Information(_Total)\% Processor Performance");
-            p.add("cpu_cores", r"\Processor Information(*)\% Processor Utility");
-            add_disk_and_paging(&mut p);
-            p.collect();
-            p
-        });
-        tr("new: pdh main", t_new);
-        let t_new = Instant::now();
         let gpu = Pdh::new().map(|mut p| {
             p.add("eng", r"\GPU Engine(*)\Utilization Percentage");
             p.add("ded", r"\GPU Adapter Memory(*)\Dedicated Usage");
@@ -148,27 +170,25 @@ impl Collector {
             p.collect();
             p
         });
-        tr("new: pdh gpu", t_new);
         Self {
             snap: ProcessSnapshotter::new(),
-            pdh,
+            meters: Meters::new(true),
+            quick: None,
             gpu,
-            prev: HashMap::new(),
+            known: HashMap::new(),
             prev_t: None,
-            details: HashMap::new(),
             projects: ProjectResolver::new(),
-            ncpu,
+            ncpu: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
             vols: Vec::new(),
             vols_t: None,
             gpu_last: HashMap::new(),
             gpu_sys: Gpu::default(),
-            net: NetMeter::default(),
+            gpu_t: None,
             tcp: TcpSummary::default(),
             tcp_t: None,
-            quick: None,
-            quick_net: NetMeter::default(),
-            quick_t: None,
-            gpu_t: None,
+            tcp_buf: Vec::new(),
+            ram: win::ram_and_cache(),
+            ram_t: Instant::now(),
             thermal: Pdh::new().and_then(|mut p| p.add("temp", r"\Thermal Zone Information(*)\High Precision Temperature").then_some(p)),
             thermal_t: None,
             temp: None,
@@ -190,92 +210,25 @@ impl Collector {
         self.prev_t = Some(now);
 
         let raws = self.snap.snapshot();
-        tr("snapshot", now);
-        let t = Instant::now();
-        if watched || self.tcp_t.is_none_or(|t| now.duration_since(t).as_secs() >= 15) {
-            self.tcp = win::tcp_summary();
+        let due = |t: Option<Instant>, ms: u64| t.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(ms));
+        // Connections come and go slowly, and listing them costs more than all the counters.
+        if due(self.tcp_t, if watched { 2500 } else { 15_000 }) {
+            self.tcp = win::tcp_summary(&mut self.tcp_buf);
             self.tcp_t = Some(now);
         }
-        let perf = win::perf_info();
-        tr("tcp+perf", t);
-        let t = Instant::now();
         if watched || gpu || self.tick % 3 == 1 {
             self.sample_gpu();
         }
-        tr("gpu", t);
-
-        // ---- per process rates
-        let wall_100ns = dt * 10_000_000.0 * self.ncpu as f64;
-        let mut procs: Vec<Proc> = Vec::with_capacity(raws.len());
-        let mut seen: HashMap<u32, Prev> = HashMap::with_capacity(raws.len());
-        for r in &raws {
-            let prev = self.prev.get(&r.pid).filter(|p| p.create_time == r.create_time);
-            let (cpu, io_r, io_w, faults, last_active) = match prev {
-                Some(p) if dt > 0.0 => {
-                    let dcpu = (r.cpu_time - p.cpu_time).max(0) as f64;
-                    let cpu = (dcpu / wall_100ns * 100.0).min(100.0);
-                    let la = if dcpu > 0.0 { now } else { p.last_active };
-                    (
-                        cpu,
-                        r.io_read.saturating_sub(p.io_read) as f64 / dt,
-                        r.io_write.saturating_sub(p.io_write) as f64 / dt,
-                        r.hard_faults.saturating_sub(p.faults) as f64 / dt,
-                        la,
-                    )
-                }
-                _ => (0.0, 0.0, 0.0, 0.0, now),
-            };
-            seen.insert(
-                r.pid,
-                Prev {
-                    create_time: r.create_time,
-                    cpu_time: r.cpu_time,
-                    io_read: r.io_read,
-                    io_write: r.io_write,
-                    faults: r.hard_faults,
-                    last_active,
-                },
-            );
-            let stem = classify::stem(&r.name);
-            let net = self.tcp.per_pid.get(&r.pid);
-            procs.push(Proc {
-                pid: r.pid,
-                ppid: r.ppid,
-                name: r.name.clone(),
-                label: r.name.clone(),
-                family: classify::family(&stem, &r.name),
-                app: String::new(),
-                project: None,
-                context: None,
-                cpu,
-                ram: r.working_set_private,
-                private: r.private_bytes,
-                ws: r.working_set,
-                io_read: io_r,
-                io_write: io_w,
-                faults,
-                gpu: self.gpu_last.get(&r.pid).copied().unwrap_or(0.0),
-                handles: r.handles,
-                threads: r.threads,
-                conns: net.map(|n| n.established + n.other).unwrap_or(0),
-                listen: net.map(|n| n.listen.clone()).unwrap_or_default(),
-                started: win::filetime_to_unix(r.create_time),
-                idle_secs: now.duration_since(last_active).as_secs(),
-                create_time: r.create_time,
-            });
+        if watched && due(Some(self.ram_t), 10_000) {
+            (self.ram, self.ram_t) = (win::ram_and_cache(), now);
         }
-        self.prev = seen;
-
-        let t = Instant::now();
-        self.enrich(&mut procs, now, if watched { 30 } else { 120 });
-        tr("enrich", t);
-        let t = Instant::now();
+        let procs = self.processes(&raws, now, dt, if watched { 30 } else { 120 });
 
         // ---- system
         let mut sys = System {
             t: now_ms(),
-            cpu: Cpu { cores: self.ncpu, ..Default::default() },
-            mem: memory(&perf),
+            cpu: Cpu { cores: self.ncpu, perf: 100.0, ..Default::default() },
+            mem: Mem { total: self.ram.0, cache: self.ram.1, ..Default::default() },
             gpu: self.gpu_sys.clone(),
             net: Net {
                 established: self.tcp.established,
@@ -283,76 +236,130 @@ impl Collector {
                 listening: self.tcp.listening,
                 ..Default::default()
             },
-            counts: counts(&perf),
+            counts: Counts { processes: self.snap.totals.0, threads: self.snap.totals.1, handles: self.snap.totals.2 },
             uptime_s: win::uptime_secs(),
             ..Default::default()
         };
-        let (ac, battery) = win::power();
-        sys.on_ac = ac;
-        sys.battery = battery;
-        if battery.is_some() {
+        (sys.on_ac, sys.battery) = win::power();
+        if sys.battery.is_some() {
             (sys.battery_watts, sys.battery_left_s) = win::battery_flow();
         }
         sys.cpu.queue = self.snap.ready_threads as f64;
-        (sys.net.rx_bps, sys.net.tx_bps) = self.net.sample();
-
-        if let Some(p) = self.pdh.as_mut() {
-            p.collect();
-            read_counters(p, &mut sys);
-            sys.cpu.max_core = p
-                .array("cpu_cores")
-                .into_iter()
-                .filter(|(n, _)| !n.contains("_Total"))
-                .map(|(_, v)| v.min(100.0))
-                .fold(0.0, f64::max);
-        }
-        self.cpu_extras(&mut sys, now);
+        self.meters.read(&mut sys, need::ALL, Duration::MAX);
+        self.cpu_extras(&mut sys, now, true);
         self.video_memory(&mut sys);
 
-        if self.vols_t.map(|t| now.duration_since(t).as_secs() >= 30).unwrap_or(true) {
+        if due(self.vols_t, 30_000) {
             self.vols = win::volumes().into_iter().map(|(mount, free, total)| Volume { mount, free, total }).collect();
             self.vols_t = Some(now);
         }
         sys.volumes = self.vols.clone();
-        tr("pdh+vols", t);
-
         (sys, procs)
     }
 
-    /// The machine's own readings, without the process list: a tenth of the work of a full
-    /// sample, for updates that come faster than processes are worth re-reading.
-    pub fn quick(&mut self, sys: &mut System, gpu: bool) {
-        let now = Instant::now();
-        if self.quick.is_none() {
-            self.quick = Pdh::new().map(|mut p| {
-                p.add("cpu_util", r"\Processor Information(_Total)\% Processor Utility");
-                p.add("cpu_perf", r"\Processor Information(_Total)\% Processor Performance");
-                add_disk_and_paging(&mut p);
-                p
+    /// Every process with its rates, its names and who it works for. Details are fetched once
+    /// per process and refreshed now and then for dev tools (shells `cd`).
+    fn processes(&mut self, raws: &[ProcRaw], now: Instant, dt: f64, refresh_secs: u64) -> Vec<Proc> {
+        let wall_100ns = dt * 10_000_000.0 * self.ncpu as f64;
+        let mut procs: Vec<Proc> = Vec::with_capacity(raws.len());
+        for (index, r) in raws.iter().enumerate() {
+            let fresh = || Known::new(r, self.snap.name(r), now);
+            let k = self.known.entry(r.pid).or_insert_with(fresh);
+            if k.create_time != r.create_time {
+                // the pid was used again
+                *k = fresh();
+            }
+            let per_sec = |v: u64| if dt > 0.0 { v as f64 / dt } else { 0.0 };
+            let busy = (r.cpu_time - k.cpu_time).max(0) as f64;
+            if busy > 0.0 {
+                k.last_active = now;
+            }
+            let (io_read, io_write) = (per_sec(r.io_read.saturating_sub(k.io_read)), per_sec(r.io_write.saturating_sub(k.io_write)));
+            let faults = per_sec(r.hard_faults.saturating_sub(k.faults) as u64);
+            (k.cpu_time, k.io_read, k.io_write, k.faults) = (r.cpu_time, r.io_read, r.io_write, r.hard_faults);
+            (k.index, k.tick) = (index, self.tick);
+
+            // Context ("vite") and project (repo)
+            if k.dev && k.fetched.is_none_or(|t| now.duration_since(t).as_secs() >= refresh_secs) {
+                let d = win::proc_detail(r.pid, true);
+                k.context = d.cmdline.as_deref().and_then(|c| classify::context(&k.stem, c)).map(Into::into);
+                k.own_project = d.cwd.as_deref().and_then(|c| self.projects.resolve(c)).map(Into::into);
+                k.fetched = Some(now);
+                let plain = k.name.trim_end_matches(".exe");
+                k.label = match &k.context {
+                    Some(c) => format!("{plain} · {c}").into(),
+                    None => plain.into(),
+                };
+            }
+
+            let net = self.tcp.per_pid.get(&r.pid);
+            procs.push(Proc {
+                pid: r.pid,
+                ppid: r.ppid,
+                name: k.name.clone(),
+                label: k.label.clone(),
+                family: k.family.clone(),
+                app: k.family.clone(),
+                project: k.own_project.clone(),
+                context: k.context.clone(),
+                cpu: if dt > 0.0 { (busy / wall_100ns * 100.0).min(100.0) } else { 0.0 },
+                ram: r.working_set_private,
+                private: r.private_bytes,
+                ws: r.working_set,
+                io_read,
+                io_write,
+                faults,
+                gpu: self.gpu_last.get(&r.pid).copied().unwrap_or(0.0),
+                handles: r.handles,
+                threads: r.threads,
+                conns: net.map(|n| n.established + n.other).unwrap_or(0),
+                listen: net.map(|n| n.listen.clone()).unwrap_or_default(),
+                started: win::filetime_to_unix(r.create_time),
+                idle_secs: now.duration_since(k.last_active).as_secs(),
+                create_time: r.create_time,
             });
         }
-        // After a pause the counters would average over all of it: start afresh instead.
-        let running = self.quick_t.replace(now).is_some_and(|t| now.duration_since(t) < Duration::from_secs(6));
-        let net = self.quick_net.sample();
-        if let Some(p) = self.quick.as_mut() {
-            p.collect();
-            if running {
-                read_counters(p, sys);
-                (sys.net.rx_bps, sys.net.tx_bps) = net;
+        let tick = self.tick;
+        self.known.retain(|_, k| k.tick == tick);
+
+        // Inherit the project from ancestors; charge helpers to their parent's family.
+        for p in &mut procs {
+            let Some(own) = self.known.get(&p.pid) else { continue };
+            let (mut app, mut project) = ((!own.helper).then_some(&own.family), own.own_project.as_ref());
+            let (mut pid, mut ppid, mut born) = (p.pid, p.ppid, own.create_time);
+            for _ in 0..10 {
+                if project.is_some() && app.is_some() {
+                    break;
+                }
+                let Some(parent) = self.known.get(&ppid) else { break };
+                // A parent must be older than its child, or the pid was reused.
+                if ppid == pid || parent.create_time > born {
+                    break;
+                }
+                project = project.or(parent.own_project.as_ref());
+                app = app.or((!parent.helper).then_some(&parent.family));
+                (pid, ppid, born) = (ppid, raws[parent.index].ppid, parent.create_time);
             }
+            p.app = app.unwrap_or(&own.family).clone();
+            p.project = project.cloned();
         }
-        let perf = win::perf_info();
-        sys.mem = Mem { page_reads_s: sys.mem.page_reads_s, pages_in_s: sys.mem.pages_in_s, ..memory(&perf) };
-        sys.counts = counts(&perf);
+        procs
+    }
+
+    /// The machine's own readings, without the process list: a small part of the work of a
+    /// full sample, for updates that come faster than processes are worth re-reading. Reads
+    /// only what is in `needs`.
+    pub fn quick(&mut self, sys: &mut System, needs: u8) {
+        let now = Instant::now();
+        self.quick.get_or_insert_with(|| Meters::new(false)).read(sys, needs, Duration::from_secs(6));
         // Windows needs a moment to say anything useful about the GPU, and asking costs the most.
-        if gpu && self.gpu_t.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(450)) {
+        if needs & need::GPU != 0 && self.gpu_t.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(450)) {
             self.sample_gpu();
             sys.gpu = self.gpu_sys.clone();
             self.video_memory(sys);
         }
-        self.cpu_extras(sys, now);
+        self.cpu_extras(sys, now, needs & need::TEMP != 0);
         sys.t = now_ms();
-        tr("quick", now);
     }
 
     fn video_memory(&self, sys: &mut System) {
@@ -362,10 +369,10 @@ impl Collector {
     }
 
     /// Fills in what the counters only give indirectly: the clock speed and the temperature.
-    fn cpu_extras(&mut self, sys: &mut System, now: Instant) {
+    fn cpu_extras(&mut self, sys: &mut System, now: Instant, temp: bool) {
         sys.cpu.mhz = self.base_mhz * sys.cpu.perf / 100.0;
         // A temperature moves slowly; once a second is plenty.
-        if self.thermal_t.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(900)) {
+        if temp && self.thermal_t.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(900)) {
             self.thermal_t = Some(now);
             if let Some(p) = self.thermal.as_mut() {
                 p.collect();
@@ -392,10 +399,7 @@ impl Collector {
         // GPU % is its busiest engine type.
         let mut per_pid: HashMap<u32, HashMap<String, f64>> = HashMap::new();
         let mut per_type: HashMap<String, f64> = HashMap::new();
-        for (name, v) in g.array("eng") {
-            if v <= 0.0 {
-                continue;
-            }
+        for (name, v) in g.array_above("eng", 0.0) {
             let pid = name
                 .strip_prefix("pid_")
                 .and_then(|s| s.split('_').next())
@@ -420,73 +424,5 @@ impl Collector {
             shared: g.array("shr").iter().map(|x| x.1).sum::<f64>() as u64,
             ..Default::default()
         };
-    }
-
-    /// Context ("vite"), project (repo) and app attribution. Details are fetched
-    /// once per process and refreshed now and then for dev tools (shells `cd`).
-    fn enrich(&mut self, procs: &mut [Proc], now: Instant, refresh_secs: u64) {
-        let live: std::collections::HashSet<(u32, i64)> = procs.iter().map(|p| (p.pid, p.create_time)).collect();
-        self.details.retain(|k, _| live.contains(k));
-
-        for p in procs.iter_mut() {
-            let stem = classify::stem(&p.name);
-            if !classify::is_dev(&stem) {
-                continue;
-            }
-            let key = (p.pid, p.create_time);
-            let stale = self
-                .details
-                .get(&key)
-                .and_then(|d| d.fetched)
-                .map(|t| now.duration_since(t).as_secs() >= refresh_secs)
-                .unwrap_or(true);
-            if stale {
-                let d = win::proc_detail(p.pid, true);
-                let context = d.cmdline.as_deref().and_then(|c| classify::context(&stem, c));
-                let own_project = d.cwd.as_deref().and_then(|c| self.projects.resolve(c));
-                self.details.insert(key, Detail { context, own_project, fetched: Some(now) });
-            }
-            if let Some(d) = self.details.get(&key) {
-                p.context = d.context.clone();
-                p.project = d.own_project.clone();
-            }
-        }
-
-        // Inherit project from ancestors; charge helpers to their parent's family.
-        let index: HashMap<u32, usize> = procs.iter().enumerate().map(|(i, p)| (p.pid, i)).collect();
-        let snapshot: Vec<(u32, i64, Option<String>, String, String)> = procs
-            .iter()
-            .map(|p| (p.ppid, p.create_time, p.project.clone(), p.family.clone(), classify::stem(&p.name)))
-            .collect();
-        for (i, p) in procs.iter_mut().enumerate() {
-            let is_helper = classify::is_helper(&snapshot[i].4);
-            let mut app = if is_helper { None } else { Some(p.family.clone()) };
-            let mut project = p.project.clone();
-            let mut cur = i;
-            for _ in 0..10 {
-                if project.is_some() && app.is_some() {
-                    break;
-                }
-                let (ppid, ct, _, _, _) = &snapshot[cur];
-                let Some(&pi) = index.get(ppid) else { break };
-                // A parent must be older than its child, or the pid was reused.
-                if pi == cur || snapshot[pi].1 > *ct {
-                    break;
-                }
-                if project.is_none() {
-                    project = snapshot[pi].2.clone();
-                }
-                if app.is_none() && !classify::is_helper(&snapshot[pi].4) {
-                    app = Some(snapshot[pi].3.clone());
-                }
-                cur = pi;
-            }
-            p.app = app.unwrap_or_else(|| p.family.clone());
-            p.project = project;
-            p.label = match &p.context {
-                Some(c) => format!("{} · {}", p.name.trim_end_matches(".exe"), c),
-                None => p.name.trim_end_matches(".exe").to_string(),
-            };
-        }
     }
 }

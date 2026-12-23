@@ -33,6 +33,8 @@ enum TrayEvent {
     Tray(TrayIconEvent),
     Menu(MenuEvent),
     Toggle,
+    /// Something the icon, the menu or the widget goes by has changed.
+    Look,
 }
 
 static TRAY_PROXY: OnceLock<Mutex<EventLoopProxy<TrayEvent>>> = OnceLock::new();
@@ -41,6 +43,13 @@ static TRAY_PROXY: OnceLock<Mutex<EventLoopProxy<TrayEvent>>> = OnceLock::new();
 /// when the tray is not running.
 pub fn toggle_popup() -> bool {
     TRAY_PROXY.get().map(|p| p.lock().unwrap().send_event(TrayEvent::Toggle).is_ok()).unwrap_or(false)
+}
+
+/// Has the tray look at the settings and the machine's state again.
+pub fn poke() {
+    if let Some(p) = TRAY_PROXY.get() {
+        let _ = p.lock().unwrap().send_event(TrayEvent::Look);
+    }
 }
 
 /// Icon resource ids, compiled into the exe from brand/ico (see assets/sentio.rc).
@@ -173,9 +182,6 @@ pub fn run_tray(shared: Arc<Shared>) -> ! {
     let mut flash_on = false;
 
     event_loop.run(move |event, _target, control_flow| {
-        let flashing = flash_until.map(|t| Instant::now() < t).unwrap_or(false);
-        *control_flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(if flashing { 450 } else { 1000 }));
-
         match event {
             Event::NewEvents(StartCause::Init) => {
                 state = shared.current().headline.state.to_string();
@@ -222,8 +228,7 @@ pub fn run_tray(shared: Arc<Shared>) -> ! {
                 } else if e.id == id_quit {
                     popup::close();
                     widget::close();
-                    shared.quit.store(true, Ordering::Relaxed);
-                    shared.touch();
+                    shared.stop();
                     tray = None;
                     std::thread::spawn(|| {
                         std::thread::sleep(Duration::from_millis(1200));
@@ -231,19 +236,21 @@ pub fn run_tray(shared: Arc<Shared>) -> ! {
                     });
                 }
             }
-            _ => {}
+            Event::UserEvent(TrayEvent::Look) | Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {}
+            // Everything else the loop turns for, down to each mouse message, changes nothing here.
+            _ => return,
         }
 
-        // ---- state colour, tooltip and flashing, at most once a second
+        // ---- state colour, tooltip and flashing
         if light_checked.elapsed() > Duration::from_secs(30) {
             light = taskbar_is_light();
             light_checked = Instant::now();
         }
-        let snap = shared.current();
+        let (snap, cfg) = (shared.current(), shared.cfg());
         let new_state = snap.headline.state.to_string();
         if let Some(t) = &tray {
             if new_state != state {
-                if new_state == "critical" && shared.cfg().ui.flash_critical {
+                if new_state == "critical" && cfg.ui.flash_critical {
                     flash_until = Some(Instant::now() + Duration::from_secs(8));
                 }
                 state = new_state;
@@ -264,14 +271,16 @@ pub fn run_tray(shared: Arc<Shared>) -> ! {
                 let _ = t.set_tooltip(Some(&tip));
             }
         }
-        widget::tick(&shared);
-        let shown = shared.cfg().widget.enabled;
+        // Nothing to do until something happens, except while the icon flashes.
+        *control_flow = if flash_until.is_some() { ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(450)) } else { ControlFlow::Wait };
+        widget::tick(&shared, &cfg);
+        let shown = cfg.widget.enabled;
         if m_widget.is_checked() != shown {
             m_widget.set_checked(shown);
         }
         // A shortcut changed in Settings applies at once.
         if let Some(mgr) = &hotkeys {
-            let wanted = shared.cfg().ui.hotkey;
+            let wanted = cfg.ui.hotkey;
             if wanted != hotkey_text {
                 if let Some(old) = hotkey.take() {
                     let _ = mgr.unregister(old);

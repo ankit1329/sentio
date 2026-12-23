@@ -6,13 +6,19 @@ use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     FreeMibTable, GetIfEntry2, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2,
     GetExtendedTcpTable, MIB_TCP_STATE_ESTAB, MIB_TCP_STATE_LISTEN, MIB_TCP_STATE_TIME_WAIT,
     MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_ALL,
 };
-use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+};
+use windows_sys::Win32::System::Ioctl::{
+    DISK_PERFORMANCE, IOCTL_DISK_PERFORMANCE, IOCTL_STORAGE_GET_DEVICE_NUMBER, STORAGE_DEVICE_NUMBER,
+};
+use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows_sys::Win32::System::Performance::{
     PdhAddEnglishCounterW, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
@@ -88,7 +94,8 @@ struct SystemProcessInformation {
 pub struct ProcRaw {
     pub pid: u32,
     pub ppid: u32,
-    pub name: String,
+    /// Where its record is in the snapshot, for `ProcessSnapshotter::name`.
+    at: usize,
     pub threads: u32,
     pub handles: u32,
     /// FILETIME (100 ns since 1601) – also the identity that survives pid reuse.
@@ -112,6 +119,8 @@ pub struct ProcessSnapshotter {
     /// Threads waiting for a processor at the last snapshot: the "Processor Queue Length"
     /// counter, read from the thread records the kernel returns anyway.
     pub ready_threads: u32,
+    /// Everything counted at the last snapshot: (processes, threads, handles).
+    pub totals: (u32, u32, u32),
 }
 
 /// Each process record is followed by one of these per thread (SYSTEM_THREAD_INFORMATION).
@@ -121,7 +130,7 @@ const THREAD_READY: u32 = 1;
 
 impl ProcessSnapshotter {
     pub fn new() -> Self {
-        Self { buf: vec![0u64; 512 * 1024 / 8], ready_threads: 0 }
+        Self { buf: vec![0u64; 512 * 1024 / 8], ready_threads: 0, totals: (0, 0, 0) }
     }
 
     pub fn snapshot(&mut self) -> Vec<ProcRaw> {
@@ -151,27 +160,21 @@ impl ProcessSnapshotter {
         let base = self.buf.as_ptr() as *const u8;
         let mut offset = 0usize;
         let mut ready = 0u32;
+        let mut totals = (0, 0, 0);
         loop {
             let p = unsafe { &*(base.add(offset) as *const SystemProcessInformation) };
             let pid = p.unique_process_id as u32;
+            totals = (totals.0 + 1, totals.1 + p.number_of_threads, totals.2 + p.handle_count);
             if pid != 0 {
                 let threads = offset + size_of::<SystemProcessInformation>();
                 for i in 0..p.number_of_threads as usize {
                     let state = unsafe { *(base.add(threads + i * THREAD_RECORD + THREAD_STATE_AT) as *const u32) };
                     ready += u32::from(state == THREAD_READY);
                 }
-                let name = if p.image_name.buffer.is_null() || p.image_name.length == 0 {
-                    if pid == 4 { "System".to_string() } else { format!("pid {pid}") }
-                } else {
-                    let s = unsafe {
-                        std::slice::from_raw_parts(p.image_name.buffer, (p.image_name.length / 2) as usize)
-                    };
-                    String::from_utf16_lossy(s)
-                };
                 out.push(ProcRaw {
                     pid,
                     ppid: p.inherited_from_unique_process_id as u32,
-                    name,
+                    at: offset,
                     threads: p.number_of_threads,
                     handles: p.handle_count,
                     create_time: p.create_time,
@@ -190,7 +193,18 @@ impl ProcessSnapshotter {
             offset += p.next_entry_offset as usize;
         }
         self.ready_threads = ready;
+        self.totals = totals;
         out
+    }
+
+    /// The image name of a process in the last snapshot. Asked for separately because a
+    /// process keeps its name: only new ones need it.
+    pub fn name(&self, of: &ProcRaw) -> String {
+        let p = unsafe { &*((self.buf.as_ptr() as *const u8).add(of.at) as *const SystemProcessInformation) };
+        if p.image_name.buffer.is_null() || p.image_name.length == 0 {
+            return if of.pid == 4 { "System".to_string() } else { format!("pid {}", of.pid) };
+        }
+        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p.image_name.buffer, (p.image_name.length / 2) as usize) })
     }
 }
 
@@ -413,6 +427,11 @@ impl Pdh {
 
     /// Every instance of a wildcard counter, as (instance name, value).
     pub fn array(&mut self, key: &str) -> Vec<(String, f64)> {
+        self.array_above(key, f64::MIN)
+    }
+
+    /// The same, leaving out values up to `floor`: most engines of a GPU are idle.
+    pub fn array_above(&mut self, key: &str, floor: f64) -> Vec<(String, f64)> {
         let Some(c) = self.handle(key) else { return Vec::new() };
         let mut out = Vec::new();
         for _ in 0..3 {
@@ -437,13 +456,12 @@ impl Pdh {
             let items = unsafe {
                 std::slice::from_raw_parts(self.arr.as_ptr() as *const PDH_FMT_COUNTERVALUE_ITEM_W, count as usize)
             };
-            out.reserve(items.len());
             for it in items {
-                if it.FmtValue.CStatus > 1 || it.szName.is_null() {
+                let value = unsafe { it.FmtValue.Anonymous.doubleValue };
+                if it.FmtValue.CStatus > 1 || it.szName.is_null() || value <= floor {
                     continue;
                 }
-                let name = unsafe { wide_ptr_to_string(it.szName) };
-                out.push((name, unsafe { it.FmtValue.Anonymous.doubleValue }));
+                out.push((unsafe { wide_ptr_to_string(it.szName) }, value));
             }
             return out;
         }
@@ -479,18 +497,25 @@ pub struct TcpSummary {
     pub total: u32,
 }
 
-pub fn tcp_summary() -> TcpSummary {
+/// `buf` is kept between calls: asking Windows how much room it needs costs as much as the
+/// answer itself.
+pub fn tcp_summary(buf: &mut Vec<u32>) -> TcpSummary {
     let mut s = TcpSummary::default();
     for af in [2u32, 23u32] {
-        let mut size = 0u32;
-        unsafe { GetExtendedTcpTable(null_mut(), &mut size, 0, af, TCP_TABLE_OWNER_PID_ALL, 0) };
-        if size == 0 {
-            continue;
+        let mut filled = false;
+        for _ in 0..3 {
+            let mut size = (buf.len() * 4) as u32;
+            match unsafe { GetExtendedTcpTable(buf.as_mut_ptr() as *mut c_void, &mut size, 0, af, TCP_TABLE_OWNER_PID_ALL, 0) } {
+                0 => filled = true,
+                ERROR_INSUFFICIENT_BUFFER => {
+                    buf.resize(size as usize / 4 + 1024, 0);
+                    continue;
+                }
+                _ => {}
+            }
+            break;
         }
-        let mut buf = vec![0u32; size as usize / 4 + 256];
-        size = (buf.len() * 4) as u32;
-        let st = unsafe { GetExtendedTcpTable(buf.as_mut_ptr() as *mut c_void, &mut size, 0, af, TCP_TABLE_OWNER_PID_ALL, 0) };
-        if st != 0 {
+        if !filled || buf.is_empty() {
             continue;
         }
         let n = buf[0] as usize;
@@ -532,41 +557,148 @@ pub fn tcp_summary() -> TcpSummary {
 
 // ---------------------------------------------------------------- memory, power, volumes
 
-#[derive(Clone, Debug, Default)]
-pub struct PerfInfo {
-    pub commit_total: u64,
+/// The memory figures that change, straight from the kernel: the numbers of Task Manager and of
+/// the "Memory" performance counters, for a thirtieth of what either costs to ask.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MemoryNow {
+    pub avail: u64,
+    pub commit: u64,
     pub commit_limit: u64,
     pub commit_peak: u64,
-    pub phys_total: u64,
-    pub phys_avail: u64,
-    pub system_cache: u64,
     pub kernel_paged: u64,
     pub kernel_nonpaged: u64,
-    pub handles: u32,
-    pub processes: u32,
-    pub threads: u32,
+    /// Since the start: times something was read back from disk, and how many pages.
+    pub page_reads: u32,
+    pub pages_in: u32,
 }
 
-pub fn perf_info() -> PerfInfo {
+pub fn memory_now() -> Option<MemoryNow> {
+    const SYSTEM_PERFORMANCE_INFORMATION_CLASS: u32 = 2;
+    // Counts of 4 KB pages after a few 64-bit transfer totals (stable since Windows 2000;
+    // newer versions only add to the end).
+    let mut b = [0u64; 64];
+    let mut n = 0u32;
+    let status = unsafe { NtQuerySystemInformation(SYSTEM_PERFORMANCE_INFORMATION_CLASS, b.as_mut_ptr() as *mut c_void, size_of_val(&b) as u32, &mut n) };
+    if status < 0 {
+        return None;
+    }
+    let word = |i: usize| (b[i / 2] >> (i % 2 * 32)) as u32;
+    let pages = |i: usize| word(i) as u64 * 4096;
+    Some(MemoryNow {
+        avail: pages(11),
+        commit: pages(12),
+        commit_limit: pages(13),
+        commit_peak: pages(14),
+        pages_in: word(20),
+        page_reads: word(21),
+        kernel_paged: pages(28),
+        kernel_nonpaged: pages(29),
+    })
+}
+
+/// (RAM installed, RAM used as file cache). Slower than the rest, and hardly ever changes.
+pub fn ram_and_cache() -> (u64, u64) {
     let mut p: PERFORMANCE_INFORMATION = unsafe { zeroed() };
     p.cb = size_of::<PERFORMANCE_INFORMATION>() as u32;
-    if unsafe { GetPerformanceInfo(&mut p, p.cb) } == 0 {
-        return PerfInfo::default();
+    unsafe { GetPerformanceInfo(&mut p, p.cb) };
+    (p.PhysicalTotal as u64 * p.PageSize as u64, p.SystemCache as u64 * p.PageSize as u64)
+}
+
+/// A drive or volume opened only to ask about it, which needs no rights.
+fn device(name: &str) -> Option<OwnedHandle> {
+    let h = unsafe { CreateFileW(wide(&format!(r"\\.\{name}")).as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut()) };
+    (h != INVALID_HANDLE_VALUE).then(|| OwnedHandle(h))
+}
+
+/// Asks a device for one of its fixed-size records.
+fn ask<T: Default>(name: &str, code: u32) -> Option<T> {
+    let h = device(name)?;
+    let (mut out, mut n) = (T::default(), 0u32);
+    let ok = unsafe { DeviceIoControl(h.0, code, null(), 0, &mut out as *mut T as *mut c_void, size_of::<T>() as u32, &mut n, null_mut()) };
+    (ok != 0).then_some(out)
+}
+
+pub struct DiskRates {
+    /// Its drive letters ("C:", "D: E:"), or "Disk 1" without any.
+    pub name: String,
+    pub active: f64,
+    pub latency_ms: f64,
+    pub queue: f64,
+    pub read_bps: f64,
+    pub write_bps: f64,
+}
+
+/// What each physical disk did since the last reading, from the disks' own counters: the
+/// source of the "PhysicalDisk" performance counters, without the machinery around them.
+/// Nothing stays open in between, so a drive can always be unplugged.
+#[derive(Default)]
+pub struct DiskMeter {
+    drives: Vec<(u32, String, Option<DISK_PERFORMANCE>)>,
+    listed: Option<std::time::Instant>,
+}
+
+impl DiskMeter {
+    pub fn sample(&mut self) -> Vec<DiskRates> {
+        if self.listed.is_none_or(|t| t.elapsed().as_secs() >= 30) {
+            self.listed = Some(std::time::Instant::now());
+            let mut before = std::mem::take(&mut self.drives);
+            self.drives = drive_names()
+                .into_iter()
+                .map(|(i, name)| {
+                    let last = before.iter_mut().find(|d| d.0 == i).and_then(|d| d.2.take());
+                    (i, name, last)
+                })
+                .collect();
+        }
+        let mut out = Vec::with_capacity(self.drives.len());
+        for (i, name, last) in &mut self.drives {
+            let Some(now) = ask::<DISK_PERFORMANCE>(&format!("PhysicalDrive{i}"), IOCTL_DISK_PERFORMANCE) else {
+                *last = None;
+                continue;
+            };
+            let was = last.replace(now).unwrap_or(now);
+            // everything the disk times is in 100 ns
+            let time = (now.QueryTime - was.QueryTime) as f64;
+            let part = |a: i64, b: i64| if time > 0.0 { (a - b).max(0) as f64 / time } else { 0.0 };
+            let transfers = now.ReadCount.wrapping_sub(was.ReadCount) as f64 + now.WriteCount.wrapping_sub(was.WriteCount) as f64;
+            let spent = (now.ReadTime - was.ReadTime + now.WriteTime - was.WriteTime).max(0) as f64;
+            out.push(DiskRates {
+                name: name.clone(),
+                active: if time > 0.0 { (100.0 - part(now.IdleTime, was.IdleTime) * 100.0).clamp(0.0, 100.0) } else { 0.0 },
+                latency_ms: if transfers > 0.0 { spent / transfers / 1e4 } else { 0.0 },
+                queue: now.QueueDepth as f64,
+                read_bps: part(now.BytesRead, was.BytesRead) * 1e7,
+                write_bps: part(now.BytesWritten, was.BytesWritten) * 1e7,
+            });
+        }
+        out
     }
-    let pg = p.PageSize as u64;
-    PerfInfo {
-        commit_total: p.CommitTotal as u64 * pg,
-        commit_limit: p.CommitLimit as u64 * pg,
-        commit_peak: p.CommitPeak as u64 * pg,
-        phys_total: p.PhysicalTotal as u64 * pg,
-        phys_avail: p.PhysicalAvailable as u64 * pg,
-        system_cache: p.SystemCache as u64 * pg,
-        kernel_paged: p.KernelPaged as u64 * pg,
-        kernel_nonpaged: p.KernelNonpaged as u64 * pg,
-        handles: p.HandleCount,
-        processes: p.ProcessCount,
-        threads: p.ThreadCount,
+}
+
+/// Every physical disk by number, with the letters of the volumes on it.
+fn drive_names() -> Vec<(u32, String)> {
+    let mut drives: Vec<(u32, String)> =
+        (0..16u32).filter(|i| device(&format!("PhysicalDrive{i}")).is_some()).map(|i| (i, String::new())).collect();
+    let mask = unsafe { GetLogicalDrives() };
+    for letter in (0..26u32).filter(|i| mask & (1 << i) != 0).map(|i| (b'A' + i as u8) as char) {
+        // removable and fixed drives only
+        if !matches!(unsafe { GetDriveTypeW(wide(&format!("{letter}:\\")).as_ptr()) }, 2 | 3) {
+            continue;
+        }
+        let Some(at) = ask::<STORAGE_DEVICE_NUMBER>(&format!("{letter}:"), IOCTL_STORAGE_GET_DEVICE_NUMBER) else { continue };
+        const FILE_DEVICE_DISK: u32 = 7;
+        if let Some((_, name)) = drives.iter_mut().find(|d| at.DeviceType == FILE_DEVICE_DISK && d.0 == at.DeviceNumber) {
+            if !name.is_empty() {
+                name.push(' ');
+            }
+            name.push(letter);
+            name.push(':');
+        }
     }
+    for (i, name) in drives.iter_mut().filter(|d| d.1.is_empty()) {
+        *name = format!("Disk {i}");
+    }
+    drives
 }
 
 /// (on AC power, battery percent if a battery exists)
@@ -596,21 +728,14 @@ pub fn battery_flow() -> (Option<f64>, Option<u64>) {
 
 /// The hottest drive that reports a temperature. Needs no rights: the drive is only asked, not opened to read.
 pub fn drive_temp() -> Option<f64> {
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
     use windows_sys::Win32::System::Ioctl::{StorageDeviceTemperatureProperty, IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_PROPERTY_QUERY, STORAGE_TEMPERATURE_DATA_DESCRIPTOR};
-    use windows_sys::Win32::System::IO::DeviceIoControl;
     let one = |i: u32| unsafe {
-        let drive = CreateFileW(wide(&format!(r"\\.\PhysicalDrive{i}")).as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, std::ptr::null(), OPEN_EXISTING, 0, null_mut());
-        if drive == INVALID_HANDLE_VALUE {
-            return None;
-        }
+        let drive = device(&format!("PhysicalDrive{i}"))?;
         let query = STORAGE_PROPERTY_QUERY { PropertyId: StorageDeviceTemperatureProperty, ..Default::default() };
         // room for several sensors after the first
         let mut out = [0u64; 64];
         let mut n = 0u32;
-        let ok = DeviceIoControl(drive, IOCTL_STORAGE_QUERY_PROPERTY, &query as *const _ as *const _, size_of::<STORAGE_PROPERTY_QUERY>() as u32, out.as_mut_ptr() as *mut _, size_of_val(&out) as u32, &mut n, null_mut());
-        CloseHandle(drive);
+        let ok = DeviceIoControl(drive.0, IOCTL_STORAGE_QUERY_PROPERTY, &query as *const _ as *const _, size_of::<STORAGE_PROPERTY_QUERY>() as u32, out.as_mut_ptr() as *mut _, size_of_val(&out) as u32, &mut n, null_mut());
         let d = &*(out.as_ptr() as *const STORAGE_TEMPERATURE_DATA_DESCRIPTOR);
         (ok != 0 && n as usize >= size_of::<STORAGE_TEMPERATURE_DATA_DESCRIPTOR>() && d.InfoCount > 0).then_some(d.TemperatureInfo[0].Temperature as f64)
     };

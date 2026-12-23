@@ -32,6 +32,12 @@ use crate::paint::*;
 use crate::stats::{self, Stat, Value as Shown};
 
 const W: f32 = 400.0;
+// Parts that `Canvas::keep` holds on to.
+const SLOT_MARK: usize = 0;
+const SLOT_ASK: usize = 1;
+const SLOT_CARD: usize = 2;
+const SLOT_TILES: usize = 3;
+
 const PAD: f32 = 16.0;
 const INNER: f32 = W - 2.0 * PAD;
 /// Where the tiles start, and the gap between sections.
@@ -186,6 +192,8 @@ struct Gauge {
     of: Of,
     at: (i32, i32, i32, i32),
     under: Vec<u32>,
+    /// How long it was last drawn.
+    length: f32,
 }
 
 enum Of {
@@ -462,24 +470,27 @@ impl Ui {
         self.bars = bars;
     }
 
-    fn draw_bar(&self, c: &Canvas, track: R, color: u32, of: &Of) {
+    /// How long a gauge is right now.
+    fn bar_length(&self, track: R, of: &Of) -> f32 {
         let share = match of {
             Of::Tile(i) => self.meters.get(*i).copied().unwrap_or(0.0).clamp(2.0, 100.0) / 100.0,
             Of::Row(key) => self.bars.get(key).copied().unwrap_or(0.0).max(0.01),
         };
-        c.fill(R::new(track.x, track.y, track.w * share, track.h), track.h / 2.0, color);
+        track.w * share
+    }
+
+    fn draw_bar(&self, c: &Canvas, track: R, color: u32, length: f32) {
+        c.fill(R::new(track.x, track.y, length, track.h), track.h / 2.0, color);
     }
 
     /// Draws a gauge and remembers it for `glide`. Nothing may be drawn over it afterwards.
     fn gauge(&mut self, c: &Canvas, track: R, clip: Option<R>, color: u32, of: Of) {
         c.fill(track, track.h / 2.0, self.theme.track);
-        let (s, top) = (self.scale, track.y - self.page_scroll);
-        let (x0, x1) = (((track.x * s).floor() as i32).clamp(0, c.size.0), (((track.x + track.w) * s).ceil() as i32).clamp(0, c.size.0));
-        let (y0, y1) = (((top * s).floor() as i32).clamp(0, c.size.1), (((top + track.h) * s).ceil() as i32).clamp(0, c.size.1));
-        let at = (x0, y0, x1 - x0, y1 - y0);
+        let at = c.pixels(track, self.scale, self.page_scroll);
         let under = c.lift(at);
-        self.draw_bar(c, track, color, &of);
-        self.gauges.push(Gauge { track, clip, color, of, at, under });
+        let length = self.bar_length(track, &of);
+        self.draw_bar(c, track, color, length);
+        self.gauges.push(Gauge { track, clip, color, of, at, under, length });
     }
 
     /// One frame in which only the gauges move: a small part of the cost of a whole one, and
@@ -493,19 +504,31 @@ impl Ui {
             GdipScaleWorldTransform(c.g, self.scale, self.scale, MatrixOrderPrepend);
             GdipTranslateWorldTransform(c.g, 0.0, -self.page_scroll, MatrixOrderPrepend);
         }
-        for g in &self.gauges {
+        // Most gauges hardly move from one reading to the next: leave those alone.
+        let mut gauges = std::mem::take(&mut self.gauges);
+        let mut moved = Vec::new();
+        for g in &mut gauges {
+            let length = self.bar_length(g.track, &g.of);
+            if (length - g.length).abs() * self.scale < 0.1 {
+                continue;
+            }
+            g.length = length;
             c.put_back(g.at, &g.under);
             c.clip(g.clip);
-            self.draw_bar(&c, g.track, g.color, &g.of);
+            self.draw_bar(&c, g.track, g.color, length);
+            moved.push(g.at);
         }
+        self.gauges = gauges;
         c.clip(None);
         unsafe {
-            GdipFlush(c.g, FlushIntentionSync);
-            let hdc = GetDC(self.hwnd);
-            for Gauge { at: (x, y, w, h), .. } in &self.gauges {
-                BitBlt(hdc, *x, *y, *w, *h, c.dc, *x, *y, SRCCOPY);
+            if !moved.is_empty() {
+                GdipFlush(c.g, FlushIntentionSync);
+                let hdc = GetDC(self.hwnd);
+                for (x, y, w, h) in moved {
+                    BitBlt(hdc, x, y, w, h, c.dc, x, y, SRCCOPY);
+                }
+                ReleaseDC(self.hwnd, hdc);
             }
-            ReleaseDC(self.hwnd, hdc);
             if !self.clock.moving {
                 self.gliding = false;
                 KillTimer(self.hwnd, T_FRAME);
@@ -541,6 +564,9 @@ impl Ui {
             c.glow(50.0, 30.0, 190.0, t.glow_a);
             c.glow(370.0, height - 20.0, 210.0, t.glow_b);
             c.glow(100.0, -74.0, 260.0, t.sheen);
+            // Content keeps clear of the rim, except for a line that scrolls over it.
+            c.stroke_exactly(R::new(0.5, 0.5, W - 1.0, height - 1.0), if t.round < 0.3 { 0.0 } else { 8.0 }, t.rim, 1.0);
+            c.fill(R::new(8.0, 0.5, W - 16.0, 1.0), 0.0, t.rim_top);
         });
         unsafe { GdipTranslateWorldTransform(c.g, 0.0, -self.page_scroll, MatrixOrderPrepend) };
 
@@ -556,14 +582,16 @@ impl Ui {
             y += CARD + GAP;
             let r = R::new(PAD, y, INNER, 38.0);
             let hot = self.add_hit(r, Hit::Ask);
-            c.fill(r, 12.0, t.insight);
-            c.fill(r, 12.0, fade(t.insight, hot));
-            c.stroke(r, 12.0, alpha(t.accent, 0.45 + 0.35 * hot), 1.0);
-            let label = "Ask AI what matters";
-            let (w, _) = c.measure(label, Face::Semi, 13.0, INNER, false);
-            let x = PAD + (INNER - w - 22.0) / 2.0;
-            c.star(x + 7.0, y + 19.0, 7.0 + hot, t.text);
-            c.line_text(label, Face::Semi, 13.0, t.text, x + 22.0, y + 10.0, w + 8.0);
+            self.keep(c, SLOT_ASK, hot.to_bits(), r, |c| {
+                c.fill(r, 12.0, t.insight);
+                c.fill(r, 12.0, fade(t.insight, hot));
+                c.stroke(r, 12.0, alpha(t.accent, 0.45 + 0.35 * hot), 1.0);
+                let label = "Ask AI what matters";
+                let (w, _) = c.measure(label, Face::Semi, 13.0, INNER, false);
+                let x = PAD + (INNER - w - 22.0) / 2.0;
+                c.star(x + 7.0, y + 19.0, 7.0 + hot, t.text);
+                c.line_text(label, Face::Semi, 13.0, t.text, x + 22.0, y + 10.0, w + 8.0);
+            });
             y += 50.0;
         }
         // footer
@@ -573,21 +601,25 @@ impl Ui {
         c.line_text(&foot, Face::Mono, 11.0, t.dim, PAD + 14.0, y + 1.0, 270.0);
         c.text(txt(&self.view["ui"]["hotkey"]), Face::Mono, 11.0, t.dim, R::new(PAD + 200.0, y + 1.0, INNER - 202.0, 17.0), false, RIGHT);
 
-        // keyboard focus, then the rim above everything
+        // keyboard focus, above everything
         if let Some((r, _)) = self.focus.and_then(|i| self.hits.get(i)) {
             c.stroke(R::new(r.x - 1.0, r.y - 1.0, r.w + 2.0, r.h + 2.0), 11.0, t.accent, 2.0);
         }
         unsafe { GdipTranslateWorldTransform(c.g, 0.0, self.page_scroll, MatrixOrderPrepend) };
         c.clip(None);
-        c.stroke_exactly(R::new(0.5, 0.5, W - 1.0, height - 1.0), if t.round < 0.3 { 0.0 } else { 8.0 }, t.rim, 1.0);
-        c.fill(R::new(8.0, 0.5, W - 16.0, 1.0), 0.0, t.rim_top);
+    }
+
+    /// Draws something that hardly ever changes: see `Canvas::keep`.
+    fn keep(&self, c: &mut Canvas, slot: usize, look: impl std::hash::Hash, r: R, draw: impl FnOnce(&mut Canvas)) {
+        let at = c.pixels(r, self.scale, self.page_scroll);
+        c.keep(slot, look, &self.theme, at, draw);
     }
 
     fn draw_header(&mut self, c: &mut Canvas) {
         let t = self.theme;
         let h = self.view["headline"].clone();
         let state = txt(&h["state"]);
-        c.mark(PAD, 20.0, 46.0, t.state(state));
+        self.keep(c, SLOT_MARK, t.state(state), R::new(PAD, 20.0, 46.0, 46.0), |c| c.mark(PAD, 20.0, 46.0, t.state(state)));
         let text = match txt(&h["text"]) {
             "" => "Sensing…",
             s => s,
@@ -635,10 +667,13 @@ impl Ui {
                 45..60 => (false, 12.0, 10.5, 6.0, 15.5, 21.0, 45.0, 3.0),
                 _ => (false, 11.0, 9.5, 4.0, 13.0, 16.0, 34.0, 2.0),
             };
-            c.panel(r, if tall { 14.0 } else { 11.0 }, mix(t.tile, t.tile_hover, if on == Some(i) { 1.0 } else { hot }), &t);
             let (x, w) = (r.x + 9.0, r.w - 17.0);
-            c.icon(stat.icon, x, r.y + ly + small * 0.7 - icon / 2.0, icon, t.dim);
-            c.line_text(stat.label, Face::Sans, small, t.dim, x + icon + 4.0, r.y + ly, w - icon - 3.0);
+            let fill = mix(t.tile, t.tile_hover, if on == Some(i) { 1.0 } else { hot });
+            self.keep(c, SLOT_TILES + i, (stat.id, fill), r, |c| {
+                c.panel(r, if tall { 14.0 } else { 11.0 }, fill, &t);
+                c.icon(stat.icon, x, r.y + ly + small * 0.7 - icon / 2.0, icon, t.dim);
+                c.line_text(stat.label, Face::Sans, small, t.dim, x + icon + 4.0, r.y + ly, w - icon - 3.0);
+            });
 
             let uw = if value.unit.is_empty() { 0.0 } else { c.width(value.unit, Face::Sans, large * 0.62) + 3.0 };
             let (nw, _) = c.measure(&value.number, Face::Display, large, 1000.0, false);
@@ -856,12 +891,14 @@ impl Ui {
         if link {
             self.add_hit(r, Hit::Settings);
         }
-        c.fill(r, 14.0, t.insight);
-        // a light in the corner, in the colour of how serious it is
-        c.glow_in(r, 14.0, r.x + 14.0, r.y + 6.0, 120.0, alpha(color, 0.2));
-        c.stroke(r, 14.0, alpha(color, 0.45), 1.0);
-        c.star(r.x + 20.0, r.y + 19.0, 6.5, color);
-        c.line_text(who, Face::Semi, 12.0, mix(color, t.text, 0.25), r.x + 32.0, r.y + 10.0, 180.0);
+        self.keep(c, SLOT_CARD, (who, color), r, |c| {
+            c.fill(r, 14.0, t.insight);
+            // a light in the corner, in the colour of how serious it is
+            c.glow_in(r, 14.0, r.x + 14.0, r.y + 6.0, 120.0, alpha(color, 0.2));
+            c.stroke(r, 14.0, alpha(color, 0.45), 1.0);
+            c.star(r.x + 20.0, r.y + 19.0, 6.5, color);
+            c.line_text(who, Face::Semi, 12.0, mix(color, t.text, 0.25), r.x + 32.0, r.y + 10.0, 180.0);
+        });
         c.text(&when, Face::Sans, 11.0, t.dim, R::new(r.x + r.w - 134.0, r.y + 11.0, 120.0, 17.0), false, RIGHT);
 
         let view = R::new(r.x + 14.0, r.y + 33.0, r.w - 28.0, r.h - 41.0);

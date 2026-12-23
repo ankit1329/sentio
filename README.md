@@ -27,9 +27,9 @@ on a 14-thread laptop with about 480 processes:
 
 | State | CPU (share of one core) | Private memory |
 |---|---|---|
-| Tray only | about 1% | 6–10 MB |
-| Widget showing | about 1.5% (3% at 100 ms) | 3–11 MB |
-| Popup open | 4–7%, with 4 or all 27 stats | 16–19 MB |
+| Tray only | about 0.4% | 6–10 MB |
+| Widget showing | 0.6–0.7% for CPU and RAM; about 2% for six animated gauges with GPU (5% at 100 ms) | 4–11 MB |
+| Popup open | about 3.5% | 14–19 MB |
 
 ## Use
 
@@ -145,8 +145,10 @@ Example of the file:
 ## Footprint
 
 One `NtQuerySystemInformation` call per tick for every process (the CPU queue length is counted
-from the same reply), the physical network adapters read directly, a few PDH counters and the
-TCP table. Command lines and working directories are read once per dev-tool process and
+from the same reply). Memory, paging, disks and network adapters are asked directly; PDH counters
+are kept only for CPU utility, the GPU and the temperature. The TCP table is read every 2.5 s
+while someone is looking. A widget reads only what it shows, and between two readings only the
+gauges that move are redrawn. The tray sleeps until something changes. Command lines and working directories are read once per dev-tool process and
 refreshed every 30 s. When nobody is looking, sampling slows to every 5 s, the slow-changing
 parts are refreshed less often and the service runs in Windows' efficiency mode. The service is
 localhost-only, rejects foreign Host headers, and POSTs need an `X-Sentio` header.

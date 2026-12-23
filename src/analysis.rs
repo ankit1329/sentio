@@ -9,17 +9,26 @@ use crate::model::*;
 use crate::store::History;
 
 pub fn group(procs: &[Proc], mode: Mode) -> Vec<Group> {
-    let mut map: HashMap<String, Group> = HashMap::new();
+    // What to group by: (kind, name), or the pid for single processes.
+    let mut map: HashMap<(&'static str, &str, u32), Group> = HashMap::new();
     for p in procs {
-        let (key, label, kind) = match mode {
-            Mode::App => (format!("a:{}", p.app), p.app.clone(), "app"),
+        let by = match mode {
+            Mode::App => ("app", &*p.app, 0),
             Mode::Project => match &p.project {
-                Some(pr) => (format!("p:{pr}"), pr.clone(), "project"),
-                None => (format!("a:{}", p.app), p.app.clone(), "app"),
+                Some(pr) => ("project", &**pr, 0),
+                None => ("app", &*p.app, 0),
             },
-            Mode::Process => (format!("x:{}", p.pid), p.label.clone(), "process"),
+            Mode::Process => ("process", "", p.pid),
         };
-        let g = map.entry(key.clone()).or_insert_with(|| Group { key, label, kind, ..Default::default() });
+        let g = map.entry(by).or_insert_with(|| {
+            let (kind, name, _) = by;
+            let (key, label) = match kind {
+                "app" => (format!("a:{name}"), name),
+                "project" => (format!("p:{name}"), name),
+                _ => (format!("x:{}", p.pid), &*p.label),
+            };
+            Group { key, label: label.to_string(), kind, ..Default::default() }
+        });
         g.count += 1;
         g.cpu += p.cpu;
         g.ram += p.ram;
@@ -87,7 +96,7 @@ pub fn top(
                 .pids
                 .iter()
                 .filter_map(|pid| by_pid.get(pid))
-                .map(|p| Member { pid: p.pid, label: p.label.clone(), value: res.of_proc(p) })
+                .map(|p| Member { pid: p.pid, label: p.label.to_string(), value: res.of_proc(p) })
                 .collect();
             members.sort_by(|a, b| b.value.total_cmp(&a.value));
             members.truncate(3);

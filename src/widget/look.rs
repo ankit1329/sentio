@@ -30,12 +30,12 @@ const LEAST: f32 = 0.62;
 
 #[derive(Clone, PartialEq)]
 pub struct Cell {
-    pub id: &'static str,
+    id: &'static str,
     label: &'static str,
     icon: &'static str,
     value: Value,
-    /// The gauge as drawn, 0..100; it glides to the value.
-    pub gauge: Option<f32>,
+    /// Where its gauge belongs, 0..100.
+    gauge: Option<f32>,
     /// None when no history is kept for it.
     past: Option<VecDeque<f32>>,
     widest: (&'static str, &'static str),
@@ -68,14 +68,13 @@ pub struct Reading {
 
 pub fn read(shared: &Shared, cfg: &WidgetConfig, decimals: u8, history: bool) -> Reading {
     let snap = shared.current();
-    let points = if history { shared.hist.read().unwrap().since(10) } else { Vec::new() };
-    let points = &points[points.len().saturating_sub(40)..];
+    let points = if history { shared.hist.read().unwrap().newest(40) } else { Vec::new() };
     let top = snap.apps.iter().max_by(|a, b| a.cpu.total_cmp(&b.cpu)).map(|g| g.label.as_str());
     let cells = cfg
         .metrics
         .iter()
         .filter_map(|id| stats::find(id))
-        .map(|stat| Cell::new(stat, stats::value(stat.id, &snap.system, top, decimals), points, decimals))
+        .map(|stat| Cell::new(stat, stats::value(stat.id, &snap.system, top, decimals), &points, decimals))
         .collect();
     let state = snap.headline.state;
     let title = state[..1].to_uppercase() + &state[1..];
@@ -101,9 +100,6 @@ impl Design {
     /// Draws the last few minutes.
     pub fn has_history(self) -> bool {
         matches!(self, Design::Trace | Design::Card)
-    }
-    pub fn has_gauges(self) -> bool {
-        matches!(self, Design::Rings | Design::Bars | Design::Card)
     }
 }
 
@@ -135,9 +131,6 @@ pub struct Spec {
     font: String,
     text: f32,
     weight: Option<Face>,
-    /// 0..1: how lit by the pointer, and by a pulse when something turns critical.
-    pub hover: f32,
-    pub pulse: f32,
     theme: Theme,
 }
 
@@ -183,8 +176,6 @@ impl Spec {
                 "bold" => Some(Face::Semi),
                 _ => None,
             },
-            hover: 0.0,
-            pulse: 0.0,
             theme: t,
         }
     }
@@ -239,12 +230,61 @@ struct Parts {
     unit: f32,
 }
 
+/// The filled part of a gauge. It is all that moves between two readings, so it is drawn by
+/// itself, on top of a picture of everything else.
+pub struct Dial {
+    pub id: &'static str,
+    /// Where it belongs, 0..100.
+    pub level: f32,
+    color: u32,
+    shape: Shape,
+    /// Where it is in the picture, what is under it, and how far it was last drawn.
+    at: (i32, i32, i32, i32),
+    under: Vec<u32>,
+    shown: f32,
+}
+
+impl Dial {
+    fn new(id: &'static str, level: f32, color: u32, shape: Shape) -> Dial {
+        Dial { id, level, color, shape, at: (0, 0, 0, 0), under: Vec::new(), shown: 0.0 }
+    }
+
+    /// The box it stays in, and how far its end travels from 0 to 100.
+    fn reach(&self) -> (R, f32) {
+        match self.shape {
+            Shape::Ring(cx, cy) => (R::new(cx - 12.0, cy - 12.0, 24.0, 24.0), 66.6),
+            Shape::Bar(r, _) => (r, r.w.max(r.h)),
+        }
+    }
+
+    fn draw(&mut self, c: &Canvas, level: f32) {
+        self.shown = level;
+        let share = level / 100.0;
+        match self.shape {
+            Shape::Ring(cx, cy) => c.arc(cx, cy, 10.6, 2.4, share.max(0.02), self.color),
+            Shape::Bar(r, upright) => {
+                let share = share.max(0.08);
+                let filled = if upright { R::new(r.x, r.y + r.h * (1.0 - share), r.w, r.h * share) } else { R::new(r.x, r.y, r.w * share, r.h) };
+                c.fill(filled, r.w.min(r.h) / 2.0, self.color);
+            }
+        }
+    }
+}
+
+enum Shape {
+    /// Around this point.
+    Ring(f32, f32),
+    /// Along this track, from the bottom if upright.
+    Bar(R, bool),
+}
+
 /// Lays a design out from its top-left corner. The same code measures (`on` = false) and
 /// draws, so the window always fits what is in it.
 struct Pen<'a> {
     c: &'a mut Canvas,
     s: &'a Spec,
     on: bool,
+    dials: Vec<Dial>,
 }
 
 const NUMBER: f32 = 12.5;
@@ -271,7 +311,7 @@ impl Pen<'_> {
             return;
         }
         let (face, px) = (self.s.weight.unwrap_or(face), px * self.s.text);
-        let (_, h) = self.c.measure(s, face, px, 1000.0, false);
+        let h = self.c.line(face, px);
         // Digits and capitals sit a little below the middle of their line.
         let r = R::new(x, cy - h / 2.0 - px * 0.06, w, h + 2.0);
         if let Some(shade) = self.shade() {
@@ -336,11 +376,8 @@ impl Pen<'_> {
 
     fn meter(&mut self, r: R, cell: &Cell, upright: bool) {
         let Some(level) = cell.gauge.filter(|_| self.on) else { return };
-        let radius = r.w.min(r.h) / 2.0;
-        let share = (level / 100.0).max(0.08);
-        self.c.fill(r, radius, self.s.theme.track);
-        let filled = if upright { R::new(r.x, r.y + r.h * (1.0 - share), r.w, r.h * share) } else { R::new(r.x, r.y, r.w * share, r.h) };
-        self.c.fill(filled, radius, self.s.gauge(cell.value.load));
+        self.c.fill(r, r.w.min(r.h) / 2.0, self.s.theme.track);
+        self.dials.push(Dial::new(cell.id, level, self.s.gauge(cell.value.load), Shape::Bar(r, upright)));
     }
 
     fn spark(&mut self, r: R, cell: &Cell) {
@@ -351,10 +388,10 @@ impl Pen<'_> {
 
     /// A gauge with the stat's icon in it or, without icons, its number.
     fn ring(&mut self, x: f32, cy: f32, cell: &Cell) {
-        let (cx, level) = (x + RING / 2.0, cell.gauge.unwrap_or(0.0));
+        let cx = x + RING / 2.0;
         if self.on {
             self.c.arc(cx, cy, 10.6, 2.4, 1.0, self.s.theme.track);
-            self.c.arc(cx, cy, 10.6, 2.4, (level / 100.0).max(0.02), self.s.gauge(cell.value.load));
+            self.dials.push(Dial::new(cell.id, cell.gauge.unwrap_or(0.0), self.s.gauge(cell.value.load), Shape::Ring(cx, cy)));
         }
         if self.s.icons {
             self.icon(cell.icon, cx - 5.5, cy, 11.0, self.s.theme.text);
@@ -601,7 +638,7 @@ impl Pen<'_> {
 fn measure(probe: &mut Canvas, s: &Spec, d: &Reading) -> (f32, f32) {
     probe.dress(&s.theme);
     probe.use_font(&s.font);
-    Pen { c: probe, s, on: false }.lay(d)
+    Pen { c: probe, s, on: false, dials: Vec::new() }.lay(d)
 }
 
 /// Finds how to fit all the chosen stats into `room` pixels: in more lines first, then
@@ -641,29 +678,78 @@ pub fn fit(probe: &mut Canvas, s: &mut Spec, d: &mut Reading, want: f32, dpi: f3
     }
 }
 
-/// Draws a whole frame; `scale` is device pixels per unit.
-pub fn draw(c: &mut Canvas, s: &Spec, d: &Reading, (w, h): (f32, f32), scale: f32) {
+/// Draws what stays the same until the next reading: everything but the background and the
+/// filled part of the gauges, which it returns. `scale` is device pixels per unit.
+pub fn draw(c: &mut Canvas, s: &Spec, d: &Reading, scale: f32) -> Vec<Dial> {
+    c.dress(&s.theme);
+    c.use_font(&s.font);
+    c.clear(scale);
+    let mut pen = Pen { c, s, on: true, dials: Vec::new() };
+    pen.lay(d);
+    let dials = pen.dials;
+    c.flush();
+    dials
+}
+
+/// What can change from one frame to the next, besides the gauges.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub struct Mood {
+    /// 0..1: how lit by the pointer, and by a pulse when something turns critical.
+    pub hover: f32,
+    pub pulse: f32,
+    /// Shown by a red rim.
+    pub critical: bool,
+}
+
+/// Puts a frame together: the background, the picture `draw` made, and the gauges, at the
+/// levels they are passing on their way.
+pub fn compose(c: &mut Canvas, picture: &Canvas, (dials, levels): (&mut [Dial], &[f32]), mood: Mood, s: &Spec, (w, h): (f32, f32), scale: f32) {
     let t = s.theme;
     c.dress(&t);
-    c.use_font(&s.font);
     c.clear(scale);
     let (all, radius) = (R::new(0.0, 0.0, w, h), s.radius());
     match s.background {
         // Windows passes clicks through pixels that are fully transparent; these almost are.
-        Background::None => c.fill(all, radius, mix(0x0100_0000 | (t.track & 0xFF_FFFF), t.track, s.hover)),
+        Background::None => c.fill(all, radius, mix(0x0100_0000 | (t.track & 0xFF_FFFF), t.track, mood.hover)),
         _ => {
             c.fill(all, radius, alpha(t.bg, s.tint.max(0.005)));
-            c.fill(all, radius, fade(t.tile, s.hover));
+            if mood.hover > 0.0 {
+                c.fill(all, radius, fade(t.tile, mood.hover));
+            }
         }
     }
-    c.fill(all, radius, alpha(t.critical, 0.28 * s.pulse));
-    let worst = d.state == "critical";
-    if s.background != Background::None || worst {
-        let e = 1.0 / scale.max(1.0);
-        c.stroke(R::new(e / 2.0, e / 2.0, w - e, h - e), radius, if worst { alpha(t.critical, 0.85) } else { t.rim }, e.max(t.edge) + s.pulse);
+    if mood.pulse > 0.0 {
+        c.fill(all, radius, alpha(t.critical, 0.28 * mood.pulse));
     }
-    Pen { c, s, on: true }.lay(d);
+    if s.background != Background::None || mood.critical {
+        let e = 1.0 / scale.max(1.0);
+        c.stroke(R::new(e / 2.0, e / 2.0, w - e, h - e), radius, if mood.critical { alpha(t.critical, 0.85) } else { t.rim }, e.max(t.edge) + mood.pulse);
+    }
+    c.over(picture);
+    for dial in dials.iter_mut() {
+        dial.at = c.pixels(dial.reach().0, scale, 0.0);
+        dial.under = c.lift(dial.at);
+    }
+    for (dial, level) in dials.iter_mut().zip(levels) {
+        dial.draw(c, *level);
+    }
     c.flush();
+}
+
+/// Moves the gauges of a finished frame and leaves everything else as it is. Returns whether
+/// any moved far enough to see.
+pub fn turn(c: &Canvas, dials: &mut [Dial], levels: &[f32], scale: f32) -> bool {
+    let mut moved = false;
+    for (dial, level) in dials.iter_mut().zip(levels) {
+        if (level - dial.shown).abs() / 100.0 * dial.reach().1 * scale < 0.15 {
+            continue;
+        }
+        c.put_back(dial.at, &dial.under);
+        dial.draw(c, *level);
+        moved = true;
+    }
+    c.flush();
+    moved
 }
 
 /// How Settings wants a picture of the widget.
@@ -691,8 +777,11 @@ pub fn preview(shared: &Shared, cfg: &WidgetConfig, view: &View, scale: f32) -> 
     if w > 8000 || h > 8000 {
         return None;
     }
-    let mut c = Canvas::new(w, h)?;
-    draw(&mut c, &s, &d, size, k);
+    let (mut c, mut picture) = (Canvas::new(w, h)?, Canvas::new(w, h)?);
+    let mut dials = draw(&mut picture, &s, &d, k);
+    let levels: Vec<f32> = dials.iter().map(|d| d.level).collect();
+    let mood = Mood { critical: d.state == "critical", ..Default::default() };
+    compose(&mut c, &picture, (&mut dials, &levels), mood, &s, size, k);
     Some(c.bmp())
 }
 
@@ -775,6 +864,44 @@ mod tests {
     #[test]
     fn every_design_fits_4() {
         every_design(3);
+    }
+
+    /// Putting a frame together from its parts must look like drawing it in one go.
+    #[test]
+    fn layers_do_not_show() {
+        start();
+        let mut probe = Canvas::new(1, 1).unwrap();
+        for (design, _) in DESIGNS {
+            for (background, labels) in [("glass", "icons"), ("solid", "labels"), ("none", "none")] {
+                let cfg = WidgetConfig { design: design.to_string(), background: background.into(), labels: labels.into(), ..Default::default() };
+                let mut s = Spec::new(&cfg, "night", false);
+                let mut d = reading(6, |_| ());
+                let (size, k) = fit(&mut probe, &mut s, &mut d, 1.5, 1.5, (1840.0, 1000.0));
+                let new = || Canvas::new((size.0 * k).ceil() as i32, (size.1 * k).ceil() as i32).unwrap();
+                let (mut layered, mut picture, mut whole, empty) = (new(), new(), new(), new());
+                let mut dials = draw(&mut picture, &s, &d, k);
+                let (none, levels): (Vec<f32>, Vec<f32>) = dials.iter().map(|d| (0.0, d.level)).unzip();
+                let mood = Mood { hover: 0.5, pulse: 0.5, critical: true };
+                compose(&mut layered, &picture, (&mut dials, &levels), mood, &s, size, k);
+                // gauges that moved away and came back leave no trace
+                let n = (layered.size.0 * layered.size.1) as usize;
+                let now = |c: &Canvas| unsafe { std::slice::from_raw_parts(c.bits, n) }.to_vec();
+                let before = now(&layered);
+                assert_eq!(turn(&layered, &mut dials, &none, k), levels.iter().any(|l| *l > 1.0), "{design}");
+                turn(&layered, &mut dials, &levels, k);
+                assert!(before == now(&layered), "{design} {background}: the gauges left a trace");
+                // the same background, with everything else drawn straight onto it
+                compose(&mut whole, &empty, (&mut [], &[]), mood, &s, size, k);
+                whole.use_font(&s.font);
+                Pen { c: &mut whole, s: &s, on: true, dials: Vec::new() }.lay(&d);
+                whole.flush();
+                let (a, b) = unsafe { (std::slice::from_raw_parts(layered.bits, n), std::slice::from_raw_parts(whole.bits, n)) };
+                // the gauges themselves are only in the first; leave out where they are
+                let far = a.iter().zip(b).filter(|(a, b)| (0..4).any(|i| ((**a >> (i * 8) & 255) as i32 - (**b >> (i * 8) & 255) as i32).abs() > 3)).count();
+                let gauges = dials.len() * (30.0 * 30.0 * k * k) as usize;
+                assert!(far <= gauges, "{design} {background}: {far} of {n} pixels differ");
+            }
+        }
     }
 
     #[test]

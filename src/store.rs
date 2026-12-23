@@ -63,7 +63,8 @@ const LEAK_CAP: usize = 21; // 10 min at 30 s
 
 pub struct History {
     pub sys: VecDeque<SysPoint>,
-    groups: HashMap<String, (u64, VecDeque<GPoint>)>,
+    /// Per mode (app, project, process): a group's key, when it was last seen, and its points.
+    groups: [HashMap<String, (u64, VecDeque<GPoint>)>; 3],
     last_group: u64,
     leaks: HashMap<(u32, i64), VecDeque<u64>>,
     last_leak: u64,
@@ -71,7 +72,7 @@ pub struct History {
 
 impl History {
     pub fn new() -> Self {
-        Self { sys: VecDeque::with_capacity(SYS_CAP), groups: HashMap::new(), last_group: 0, leaks: HashMap::new(), last_leak: 0 }
+        Self { sys: VecDeque::with_capacity(SYS_CAP), groups: Default::default(), last_group: 0, leaks: HashMap::new(), last_leak: 0 }
     }
 
     pub fn record(&mut self, sys: &System, apps: &[Group], projects: &[Group], procs: &[Proc]) {
@@ -99,14 +100,9 @@ impl History {
 
         if sys.t.saturating_sub(self.last_group) >= GROUP_EVERY_MS {
             self.last_group = sys.t;
-            for (prefix, gs) in [("app", apps), ("project", projects), ("process", &[][..])] {
+            for (mode, gs) in [(Mode::App, apps), (Mode::Project, projects)] {
                 for g in gs {
-                    let e = self.groups.entry(format!("{prefix}|{}", g.key)).or_insert_with(|| (0, VecDeque::new()));
-                    e.0 = sys.t;
-                    if e.1.len() == GROUP_CAP {
-                        e.1.pop_front();
-                    }
-                    e.1.push_back(GPoint {
+                    let point = GPoint {
                         cpu: g.cpu as f32,
                         mem: (g.ram as f64 / 1048576.0) as f32,
                         io: (g.io / 1024.0) as f32,
@@ -114,19 +110,19 @@ impl History {
                         faults: g.faults as f32,
                         handles: g.handles as f32,
                         conns: g.conns as f32,
-                    });
+                    };
+                    self.add_point(mode, &g.key, sys.t, point);
                 }
             }
             // Per-process series for the top processes, so process mode has sparklines too.
+            const KEPT: usize = 60;
+            let weight = |p: &Proc| p.cpu + p.private as f64 / 1e9;
             let mut top: Vec<&Proc> = procs.iter().collect();
-            top.sort_by(|a, b| (b.cpu + b.private as f64 / 1e9).total_cmp(&(a.cpu + a.private as f64 / 1e9)));
-            for p in top.into_iter().take(60) {
-                let e = self.groups.entry(format!("process|x:{}", p.pid)).or_insert_with(|| (0, VecDeque::new()));
-                e.0 = sys.t;
-                if e.1.len() == GROUP_CAP {
-                    e.1.pop_front();
-                }
-                e.1.push_back(GPoint {
+            if top.len() > KEPT {
+                top.select_nth_unstable_by(KEPT - 1, |a, b| weight(b).total_cmp(&weight(a)));
+            }
+            for p in top.into_iter().take(KEPT) {
+                let point = GPoint {
                     cpu: p.cpu as f32,
                     mem: (p.ram as f64 / 1048576.0) as f32,
                     io: (p.io() / 1024.0) as f32,
@@ -134,10 +130,13 @@ impl History {
                     faults: p.faults as f32,
                     handles: p.handles as f32,
                     conns: p.conns as f32,
-                });
+                };
+                self.add_point(Mode::Process, &format!("x:{}", p.pid), sys.t, point);
             }
             let cutoff = sys.t.saturating_sub(15 * 60 * 1000);
-            self.groups.retain(|_, (t, _)| *t >= cutoff);
+            for groups in &mut self.groups {
+                groups.retain(|_, (t, _)| *t >= cutoff);
+            }
         }
 
         if sys.t.saturating_sub(self.last_leak) >= LEAK_EVERY_MS {
@@ -154,8 +153,21 @@ impl History {
         }
     }
 
+    fn add_point(&mut self, mode: Mode, key: &str, t: u64, point: GPoint) {
+        let groups = &mut self.groups[mode as usize];
+        if !groups.contains_key(key) {
+            groups.insert(key.to_string(), Default::default());
+        }
+        let Some((seen, points)) = groups.get_mut(key) else { return };
+        *seen = t;
+        if points.len() == GROUP_CAP {
+            points.pop_front();
+        }
+        points.push_back(point);
+    }
+
     pub fn spark(&self, mode: Mode, key: &str, res: Res) -> Vec<f32> {
-        let Some((_, s)) = self.groups.get(&format!("{}|{key}", mode.key())) else { return Vec::new() };
+        let Some((_, s)) = self.groups[mode as usize].get(key) else { return Vec::new() };
         s.iter()
             .rev()
             .take(60)
@@ -196,6 +208,12 @@ impl History {
     pub fn since(&self, minutes: u64) -> Vec<SysPoint> {
         let cutoff = now_ms().saturating_sub(minutes * 60_000);
         self.sys.iter().filter(|p| p.t >= cutoff).copied().collect()
+    }
+
+    /// The newest points, `n` at most, none older than 10 minutes.
+    pub fn newest(&self, n: usize) -> Vec<SysPoint> {
+        let cutoff = now_ms().saturating_sub(10 * 60_000);
+        self.sys.range(self.sys.len().saturating_sub(n)..).filter(|p| p.t >= cutoff).copied().collect()
     }
 }
 
@@ -256,7 +274,10 @@ impl Rollup {
                 if g.cpu < 0.05 && g.io < 1024.0 && g.private < 64 * 1024 * 1024 && g.faults < 1.0 {
                     continue;
                 }
-                let a = map.entry(g.label.clone()).or_default();
+                if !map.contains_key(&g.label) {
+                    map.insert(g.label.clone(), GroupAcc::default());
+                }
+                let Some(a) = map.get_mut(&g.label) else { continue };
                 a.cpu_sum += g.cpu;
                 a.io_bytes += g.io * dt_secs;
                 a.faults += g.faults * dt_secs;

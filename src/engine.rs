@@ -1,6 +1,5 @@
 //! The sampling loop and the shared state every reader (API, SSE, AI) sees.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -12,6 +11,7 @@ use crate::analysis::{self, Rules};
 use crate::collector::Collector;
 use crate::config::Config;
 use crate::model::*;
+use crate::stats::need;
 use crate::store::{self, History, Rollup};
 
 pub struct Snapshot {
@@ -59,7 +59,7 @@ pub struct Shared {
     tick: Condvar,
     pub clients: AtomicUsize,
     last_hit: AtomicU64,
-    /// What the floating widget needs: 0 nothing (off or hidden), 1 numbers, 2 the GPU too.
+    /// What the floating widget shows, as `stats::need` bits; 0 while it is off or hidden.
     widget: AtomicU8,
     wake: (Mutex<bool>, Condvar),
     pub quit: AtomicBool,
@@ -100,6 +100,7 @@ impl Shared {
         self.ai.set_cfg(c.ai.clone());
         *self.cfg.write().unwrap() = c.clone();
         c.save();
+        crate::desktop::poke();
         let (m, cv) = &self.wake;
         *m.lock().unwrap() = true;
         cv.notify_all();
@@ -158,6 +159,13 @@ impl Shared {
         crate::popup::nudge();
     }
 
+    /// Stops the service at the next opportunity.
+    pub fn stop(&self) {
+        self.quit.store(true, Ordering::Relaxed);
+        self.touch();
+        crate::desktop::poke();
+    }
+
     /// The payload the dashboard, the stream and `sentio top --json` share.
     pub fn view(&self, mode: Mode, n: usize) -> Value {
         let s = self.current();
@@ -189,7 +197,6 @@ impl Shared {
 fn own_usage(procs: &[Proc], my_pid: u32, sample_ms: u64) -> SelfStats {
     let mut total = SelfStats { sample_ms, ..SelfStats::default() };
     let Some(me) = procs.iter().find(|p| p.pid == my_pid) else { return total };
-    let by_pid: HashMap<u32, &Proc> = procs.iter().map(|p| (p.pid, p)).collect();
     let ours = |p: &Proc| {
         let mut cur = p;
         for _ in 0..8 {
@@ -200,9 +207,9 @@ fn own_usage(procs: &[Proc], my_pid: u32, sample_ms: u64) -> SelfStats {
             if !cur.name.eq_ignore_ascii_case("conhost.exe") {
                 return false;
             }
-            match by_pid.get(&cur.ppid) {
+            match procs.iter().find(|p| p.pid == cur.ppid) {
                 // A parent must be older than its child, or the pid was reused.
-                Some(&parent) if parent.create_time <= cur.create_time => cur = parent,
+                Some(parent) if parent.create_time <= cur.create_time => cur = parent,
                 _ => return false,
             }
         }
@@ -266,7 +273,7 @@ pub fn run(shared: Arc<Shared>) {
         let cfg = shared.cfg();
         let widget = shared.widget.load(Ordering::Relaxed);
         let (every, full) = pace(&cfg, active, widget > 0);
-        let gpu = active || widget > 1;
+        let needs = widget | if active { need::ALL } else { 0 };
         let shows = |ids: &[String]| ids.iter().any(|i| i == "ssd");
         col.want_drive_temp = (active && shows(&cfg.ui.popup_stats)) || (widget > 0 && shows(&cfg.widget.metrics));
         seq += 1;
@@ -275,7 +282,7 @@ pub fn run(shared: Arc<Shared>) {
         if fulls > 0 && t0.duration_since(last) + every / 2 < full {
             let was = shared.current();
             let mut system = was.system.clone();
-            col.quick(&mut system, gpu);
+            col.quick(&mut system, needs);
             shared.publish(Snapshot {
                 seq,
                 system,
@@ -293,7 +300,7 @@ pub fn run(shared: Arc<Shared>) {
         let dt = t0.duration_since(last).as_secs_f64();
         last = t0;
 
-        let (sys, procs) = col.sample(active, gpu);
+        let (sys, procs) = col.sample(active, needs & need::GPU != 0);
         let apps = analysis::group(&procs, Mode::App);
         let projects = analysis::group(&procs, Mode::Project);
         let outcome = {
@@ -316,7 +323,7 @@ pub fn run(shared: Arc<Shared>) {
         // recent as the updates in between.
         let mut system = sys;
         if every < full {
-            col.quick(&mut system, gpu);
+            col.quick(&mut system, needs);
         }
         let crit_started: Vec<Finding> = outcome.started.iter().filter(|f| f.level == "crit").cloned().collect();
         shared.publish(Snapshot {
@@ -329,6 +336,8 @@ pub fn run(shared: Arc<Shared>) {
             headline,
             me,
         });
+        // the tray icon's colour and tooltip
+        crate::desktop::poke();
 
         for f in crit_started {
             shared.ai.auto_insight(&shared, &f);

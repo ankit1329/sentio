@@ -1,5 +1,7 @@
 //! Shapes that leave the collector: what the API, CLI, history and AI all read.
 
+use std::sync::Arc;
+
 use serde::Serialize;
 
 #[derive(Serialize, Clone, Default, Debug)]
@@ -122,14 +124,15 @@ pub fn disk_score(d: &Disk) -> f64 {
 pub struct Proc {
     pub pid: u32,
     pub ppid: u32,
-    pub name: String,
+    // Shared with the samples before and after: a process keeps its names.
+    pub name: Arc<str>,
     /// name, plus what it runs when known: "node · vite".
-    pub label: String,
-    pub family: String,
+    pub label: Arc<str>,
+    pub family: Arc<str>,
     /// Family it is charged to in app grouping (helpers charge their parent).
-    pub app: String,
-    pub project: Option<String>,
-    pub context: Option<String>,
+    pub app: Arc<str>,
+    pub project: Option<Arc<str>>,
+    pub context: Option<Arc<str>>,
     /// % of whole machine.
     pub cpu: f64,
     /// RAM only this process uses: Task Manager's "Memory".

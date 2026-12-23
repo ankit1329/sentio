@@ -26,13 +26,14 @@ use crate::paint::*;
 use crate::popup::{self, Anchor, Side};
 
 mod look;
-use look::{draw, fit, read, Reading, Spec, BASE};
+use look::{compose, draw, fit, read, turn, Dial, Mood, Reading, Spec, BASE};
 pub use look::{preview, View, DESIGNS};
 
 const T_HOVER: usize = 1;
 const T_SAVE: usize = 2;
 const T_RAISE: usize = 3;
 const T_FRAME: usize = 4;
+const T_WATCH: usize = 5;
 const WM_DATA: u32 = WM_APP + 1;
 
 /// The widget's window, for `nudge`; 0 without one.
@@ -158,6 +159,15 @@ struct Drag {
     moved: bool,
 }
 
+#[derive(PartialEq)]
+struct Drawn {
+    spec: Spec,
+    reading: Reading,
+    /// In units, and device pixels per unit.
+    size: (f32, f32),
+    scale: f32,
+}
+
 struct Widget {
     hwnd: HWND,
     hook: HWINEVENTHOOK,
@@ -172,7 +182,11 @@ struct Widget {
     light_checked: Instant,
     probe: Canvas,
     canvas: Option<Canvas>,
-    drawn: Option<(Spec, Reading, f32)>,
+    /// The last reading as a picture, what it was drawn from, and the gauges that go on it.
+    picture: Option<Canvas>,
+    drawn: Option<Drawn>,
+    dials: Vec<Dial>,
+    mood: Option<Mood>,
     /// Where it was last put, and with what opacity.
     placed: (i32, i32, u8),
     /// Where it belongs. On screen it may still be gliding there.
@@ -206,50 +220,22 @@ fn with<T>(f: impl FnOnce(&mut Widget) -> T) -> Option<T> {
 }
 
 impl Widget {
-    /// Brings the window in line with the settings, the numbers and the screen. Cheap when
-    /// nothing changed.
+    /// Brings the window in line with the settings, the numbers and the screen.
     fn refresh(&mut self) {
         let screen = {
             let (x, y) = (self.cfg.x.unwrap_or(0) - self.cfg.from_right as i32, self.cfg.y.unwrap_or(0) - self.cfg.from_bottom as i32);
             screen_at(x, y)
         };
-        self.clock.tick();
-        // Numbers that change several times a second are motion enough.
-        let steady = self.shared.current().me.sample_ms >= 500;
-        let (answers, glides) = (self.motion >= Motion::Reduced, self.motion == Motion::Full);
         let mut spec = Spec::new(&self.cfg, &self.app_theme, self.light);
-        let lit = if self.over && !self.cfg.click_through { 1.0 } else { 0.0 };
-        self.clock.ease(&mut self.lit, lit, 0.05, 0.02, answers);
-        spec.hover = self.lit;
         let docked = screen.taskbar.filter(|_| self.cfg.docked);
         if let Some(bar) = &docked {
             spec.dock(height(bar) > width(bar));
         }
         let mut reading = read(&self.shared, &self.cfg, self.decimals, spec.design.has_history());
-        // Gauges glide to a new value; numbers change at once.
-        if spec.design.has_gauges() {
-            let gauges = reading.cells.iter_mut().filter_map(|cell| {
-                let to = cell.gauge?;
-                let mut shown = self.gauges.iter().find(|g| g.0 == cell.id).map_or(0.0, |g| g.1);
-                self.clock.ease(&mut shown, to, 0.09, 0.5, glides && steady);
-                cell.gauge = Some(shown);
-                Some((cell.id, shown))
-            });
-            self.gauges = gauges.collect();
-        }
         // Turning critical: three slow beats, then only the rim stays red.
         if reading.state != self.state {
             self.state = reading.state;
-            self.critical_since = (glides && reading.state == "critical").then(Instant::now);
-        }
-        if let Some(since) = self.critical_since {
-            let beats = since.elapsed().as_secs_f32() / 1.2;
-            if beats < 3.0 {
-                spec.pulse = (0.5 - 0.5 * (beats * std::f32::consts::TAU).cos()).clamp(0.0, 1.0);
-                self.clock.moving = true;
-            } else {
-                self.critical_since = None;
-            }
+            self.critical_since = (self.motion == Motion::Full && reading.state == "critical").then(Instant::now);
         }
         // Whatever it is elsewhere, on the taskbar it fits the taskbar and leaves it usable.
         let (sw, sh) = (width(&screen.work) as f32, height(&screen.work) as f32);
@@ -260,45 +246,93 @@ impl Widget {
             None => (sw * 0.98, sh * 0.98),
         };
         let want = screen.dpi * self.cfg.size as f32 / BASE;
-        let (size, k) = fit(&mut self.probe, &mut spec, &mut reading, want, screen.dpi, room);
+        let (size, scale) = fit(&mut self.probe, &mut spec, &mut reading, want, screen.dpi, room);
         self.vertical = spec.vertical;
         self.dpi = screen.dpi;
-        let (w, h) = ((size.0 * k).ceil() as i32, (size.1 * k).ceil() as i32);
+        let (w, h) = ((size.0 * scale).ceil() as i32, (size.1 * scale).ceil() as i32);
         let (x, y) = corner(&self.cfg, &screen, w, h);
-        let rect = RECT { left: x, top: y, right: x + w, bottom: y + h };
+        self.rect = RECT { left: x, top: y, right: x + w, bottom: y + h };
 
-        self.rect = rect;
+        let drawn = Drawn { spec, reading, size, scale };
+        if self.drawn.as_ref() != Some(&drawn) {
+            if self.canvas.as_ref().is_none_or(|c| c.size != (w, h)) {
+                (self.canvas, self.picture) = (Canvas::new(w, h), Canvas::new(w, h));
+            }
+            let Some(picture) = &mut self.picture else { return };
+            self.dials = draw(picture, &drawn.spec, &drawn.reading, scale);
+            self.drawn = Some(drawn);
+            self.mood = None;
+        }
+        self.frame();
+    }
+
+    /// One step of whatever is moving. Reads and measures nothing: between two readings only
+    /// the background, the gauges and the place on screen can change.
+    fn frame(&mut self) {
+        let (Some(drawn), Some(canvas), Some(picture)) = (&self.drawn, &mut self.canvas, &self.picture) else { return };
+        self.clock.tick();
+        let (answers, glides) = (self.motion >= Motion::Reduced, self.motion == Motion::Full);
+        let lit = if self.over && !self.cfg.click_through { 1.0 } else { 0.0 };
+        self.clock.ease(&mut self.lit, lit, 0.05, 0.02, answers);
+        // Gauges glide to a new value; numbers change at once. Numbers that change several
+        // times a second are motion enough.
+        let glides = glides && self.shared.current().me.sample_ms >= 500;
+        let others = std::mem::take(&mut self.clock.moving);
+        let mut gauges = Vec::with_capacity(self.dials.len());
+        for dial in &self.dials {
+            let mut shown = self.gauges.iter().find(|g| g.0 == dial.id).map_or(0.0, |g| g.1);
+            self.clock.ease(&mut shown, dial.level, 0.09, 0.5, glides);
+            gauges.push((dial.id, shown));
+        }
+        self.gauges = gauges;
+        let levels: Vec<f32> = self.gauges.iter().map(|g| g.1).collect();
+        let gliding = std::mem::replace(&mut self.clock.moving, others);
+        let mut mood = Mood { hover: self.lit, pulse: 0.0, critical: drawn.reading.state == "critical" };
+        if let Some(since) = self.critical_since {
+            let beats = since.elapsed().as_secs_f32() / 1.2;
+            if beats < 3.0 {
+                mood.pulse = (0.5 - 0.5 * (beats * std::f32::consts::TAU).cos()).clamp(0.0, 1.0);
+            } else {
+                self.critical_since = None;
+            }
+        }
+
         let still = self.drag.is_some() || !answers;
-        self.clock.ease(&mut self.glide.0, x as f32, 0.05, 0.6, !still);
-        self.clock.ease(&mut self.glide.1, y as f32, 0.05, 0.6, !still);
+        self.clock.ease(&mut self.glide.0, self.rect.left as f32, 0.05, 0.6, !still);
+        self.clock.ease(&mut self.glide.1, self.rect.top as f32, 0.05, 0.6, !still);
         let (from, to) = (self.appear, if self.leaving { 0.0 } else { 1.0 });
         self.clock.ease(&mut self.appear, to, 0.06, 0.02, answers && from != to);
-
         let opacity = (self.cfg.opacity as f32 * 2.55 * self.appear).round() as u8;
         let placed = (self.glide.0.round() as i32, self.glide.1.round() as i32, opacity);
-        let frame = (spec, reading, k);
-        let fresh = self.drawn.as_ref() != Some(&frame);
-        if fresh {
-            if self.canvas.as_ref().is_none_or(|c| c.size != (w, h)) {
-                self.canvas = Canvas::new(w, h);
-            }
-            let Some(c) = &mut self.canvas else { return };
-            draw(c, &frame.0, &frame.1, size, k);
-            self.drawn = Some(frame);
-        }
-        if let Some(c) = self.canvas.as_ref().filter(|_| fresh || placed != self.placed) {
+
+        let fresh = if self.mood != Some(mood) {
+            compose(canvas, picture, (&mut self.dials, &levels), mood, &drawn.spec, drawn.size, drawn.scale);
+            self.mood = Some(mood);
+            true
+        } else {
+            turn(canvas, &mut self.dials, &levels, drawn.scale)
+        };
+        if fresh || placed != self.placed {
             let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: opacity, AlphaFormat: AC_SRC_ALPHA as u8 };
-            let (at, extent, zero) = (POINT { x: placed.0, y: placed.1 }, SIZE { cx: w, cy: h }, POINT { x: 0, y: 0 });
-            unsafe { UpdateLayeredWindow(self.hwnd, null_mut(), &at, &extent, c.dc, &zero, 0, &blend, ULW_ALPHA) };
+            let (at, extent, zero) = (POINT { x: placed.0, y: placed.1 }, SIZE { cx: canvas.size.0, cy: canvas.size.1 }, POINT { x: 0, y: 0 });
+            unsafe { UpdateLayeredWindow(self.hwnd, null_mut(), &at, &extent, canvas.dc, &zero, 0, &blend, ULW_ALPHA) };
             self.placed = placed;
         }
         unsafe {
+            // Only what answers the pointer needs every frame the screen can show.
+            let pace = if self.clock.moving { 10 } else if gliding { 20 } else { 33 };
+            self.clock.moving |= gliding || self.critical_since.is_some();
             if self.clock.moving {
-                SetTimer(self.hwnd, T_FRAME, 10, None);
+                SetTimer(self.hwnd, T_FRAME, pace, None);
             } else {
                 KillTimer(self.hwnd, T_FRAME);
             }
         }
+    }
+
+    /// Tells the sampler what this widget shows.
+    fn announce(&self) {
+        self.shared.widget_needs(if self.hidden { 0 } else { crate::stats::needs(&self.cfg.metrics) });
     }
 
     /// Takes on settings changed on the Settings page, in the menu or by the command line.
@@ -335,6 +369,10 @@ impl Widget {
         if hide != self.hidden {
             self.hidden = hide;
             unsafe { ShowWindow(self.hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE }) };
+            self.announce();
+            if !hide {
+                self.refresh();
+            }
         }
         if hide || !self.cfg.on_top || !self.cfg.docked {
             return;
@@ -611,7 +649,7 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                     if w.cfg.on_hover == "popup" && !w.hushed {
                         unsafe { SetTimer(hwnd, T_HOVER, w.cfg.hover_delay_ms as u32, None) };
                     }
-                    w.refresh();
+                    w.frame();
                 }
             });
             return 0;
@@ -620,7 +658,7 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             with(|w| {
                 unsafe { KillTimer(hwnd, T_HOVER) };
                 (w.over, w.hushed) = (false, false);
-                w.refresh();
+                w.frame();
             });
             return 0;
         }
@@ -696,11 +734,16 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             return 0;
         }
         WM_TIMER => {
+            if wparam == T_WATCH {
+                // The taskbar can rise, and a film or a page fill the screen, without a word.
+                with(Widget::settle);
+                return 0;
+            }
             unsafe { KillTimer(hwnd, wparam) };
             match wparam {
                 T_FRAME => {
                     if with(|w| {
-                        w.refresh();
+                        w.frame();
                         w.leaving && !w.clock.moving
                     }) == Some(true)
                     {
@@ -739,15 +782,9 @@ unsafe extern "system" fn front_changed(_: HWINEVENTHOOK, _: u32, _: HWND, _: i3
     });
 }
 
-/// Called about once a second from the tray loop: creates, updates or removes the widget.
-/// The loop also turns for every mouse message, so passes close together are skipped.
-pub fn tick(shared: &Arc<Shared>) {
-    thread_local!(static LAST: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) });
-    if LAST.get().is_some_and(|t| t.elapsed() < Duration::from_millis(100)) {
-        return;
-    }
-    LAST.set(Some(Instant::now()));
-    let cfg = shared.cfg();
+/// Called by the tray loop when settings may have changed: creates, updates or removes the
+/// widget. New numbers reach it by `nudge`.
+pub fn tick(shared: &Arc<Shared>, cfg: &crate::config::Config) {
     if !cfg.widget.enabled {
         shared.widget_needs(0);
         leave();
@@ -756,31 +793,29 @@ pub fn tick(shared: &Arc<Shared>) {
     if with(|_| ()).is_none() && WIDGET.with(|w| w.try_borrow().is_ok_and(|w| w.is_none())) {
         open(shared, &cfg.widget);
     }
-    let gpu = crate::stats::need_gpu(&cfg.widget.metrics);
-    let needs = with(|w| {
+    with(|w| {
         if w.drag.is_some() {
-            return None;
+            return;
         }
-        if w.app_theme != cfg.ui.theme {
-            w.app_theme = cfg.ui.theme;
-        }
-        w.decimals = cfg.ui.decimals;
-        w.motion = Motion::from(&cfg.ui.motion);
-        w.leaving = false;
+        let motion = Motion::from(&cfg.ui.motion);
+        let mut same = (&w.app_theme, w.decimals, w.motion, w.leaving) == (&cfg.ui.theme, cfg.ui.decimals, motion, false);
+        w.app_theme.clone_from(&cfg.ui.theme);
+        (w.decimals, w.motion, w.leaving) = (cfg.ui.decimals, motion, false);
         if w.light_checked.elapsed() > Duration::from_secs(10) {
             w.light_checked = Instant::now();
-            w.light = taskbar_is_light();
+            let light = taskbar_is_light();
+            same &= light == std::mem::replace(&mut w.light, light);
         }
         if w.seen != cfg.widget {
-            w.adopt(cfg.widget);
+            w.adopt(cfg.widget.clone());
+            same = false;
         }
         w.settle();
-        w.refresh();
-        Some(if w.hidden { 0 } else { 1 + gpu as u8 })
+        if !same && !w.hidden {
+            w.refresh();
+        }
+        w.announce();
     });
-    if let Some(needs) = needs.flatten() {
-        shared.widget_needs(needs);
-    }
 }
 
 fn open(shared: &Arc<Shared>, cfg: &WidgetConfig) {
@@ -828,7 +863,10 @@ fn open(shared: &Arc<Shared>, cfg: &WidgetConfig) {
         light_checked: Instant::now(),
         probe,
         canvas: None,
+        picture: None,
         drawn: None,
+        dials: Vec::new(),
+        mood: None,
         placed: (0, 0, 0),
         rect: RECT { left: 0, top: 0, right: 0, bottom: 0 },
         glide: (0.0, 0.0),
@@ -858,14 +896,17 @@ fn open(shared: &Arc<Shared>, cfg: &WidgetConfig) {
     w.refresh();
     WIDGET.with(|slot| *slot.borrow_mut() = Some(w));
     WINDOW.store(hwnd as isize, Ordering::Relaxed);
-    unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+    unsafe {
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        SetTimer(hwnd, T_WATCH, 1000, None);
+    }
 }
 
 /// Fades out, then goes.
 fn leave() {
     let gone = with(|w| {
         w.leaving = true;
-        w.refresh();
+        w.frame();
         !w.clock.moving
     });
     if gone == Some(true) {

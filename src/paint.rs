@@ -213,8 +213,16 @@ pub fn theme_ids() -> impl Iterator<Item = &'static str> {
     THEMES.split("html[data-theme=").skip(1).filter_map(|s| s.split_once("]{").map(|x| x.0))
 }
 
-/// The same file the dashboard uses, so a theme looks alike in both.
+/// The same file the dashboard uses, so a theme looks alike in both. Read once per theme.
 pub fn theme(name: &str) -> Theme {
+    thread_local!(static KNOWN: std::cell::RefCell<HashMap<String, Theme>> = std::cell::RefCell::default());
+    KNOWN.with_borrow_mut(|known| match known.get(name) {
+        Some(t) => *t,
+        None => *known.entry(name.to_string()).or_insert(read_theme(name)),
+    })
+}
+
+fn read_theme(name: &str) -> Theme {
     let vars = theme_vars(name);
     let n = |k: &str, or: f32| vars.get(k).and_then(|v| v.parse().ok()).unwrap_or(or);
     let c = |k: &str| vars.get(k).and_then(|v| css_color(v)).unwrap_or(0);
@@ -299,6 +307,9 @@ impl R {
     }
 }
 
+/// What a part of the picture was drawn from and where, and its pixels.
+type Kept = ((u64, Theme, (i32, i32, i32, i32)), Vec<u32>);
+
 /// The off-screen bitmap a frame is drawn into, with the fonts made for it.
 pub struct Canvas {
     pub dc: HDC,
@@ -312,6 +323,8 @@ pub struct Canvas {
     backdrop: Option<(Theme, Vec<u32>)>,
     fonts: HashMap<(Face, u32), (*mut GpFontFamily, *mut GpFont)>,
     widths: HashMap<(&'static str, Face, u32), f32>,
+    heights: HashMap<(Face, u32), f32>,
+    kept: HashMap<usize, Kept>,
     face: Typeface,
     /// A font of the user's choice for everything but icons; empty for the theme's.
     family: String,
@@ -342,7 +355,7 @@ impl Canvas {
             GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
             GdipSetPixelOffsetMode(g, PixelOffsetModeHalf);
             GdipSetTextRenderingHint(g, TextRenderingHintAntiAliasGridFit);
-            Some(Canvas { dc, bitmap, image, g, size: (w, h), bits: bits as *mut u32, backdrop: None, fonts: HashMap::new(), widths: HashMap::new(), face: Typeface::Sans, family: String::new(), round: 1.0 })
+            Some(Canvas { dc, bitmap, image, g, size: (w, h), bits: bits as *mut u32, backdrop: None, fonts: HashMap::new(), widths: HashMap::new(), heights: HashMap::new(), kept: HashMap::new(), face: Typeface::Sans, family: String::new(), round: 1.0 })
         }
     }
 
@@ -364,6 +377,7 @@ impl Canvas {
 
     fn drop_fonts(&mut self) {
         self.widths.clear();
+        self.heights.clear();
         for (_, (family, font)) in self.fonts.drain() {
             unsafe {
                 GdipDeleteFont(font);
@@ -403,6 +417,31 @@ impl Canvas {
         draw(self);
         unsafe { GdipFlush(self.g, FlushIntentionSync) };
         self.backdrop = Some((t, unsafe { std::slice::from_raw_parts(self.bits, pixels) }.to_vec()));
+    }
+
+    /// The pixels a box covers, as (x, y, width, height), as far as they are in the picture.
+    /// `up`: how far the content is scrolled.
+    pub fn pixels(&self, r: R, scale: f32, up: f32) -> (i32, i32, i32, i32) {
+        let at = |v: f32, max: i32| (v as i32).clamp(0, max);
+        let (x0, x1) = (at((r.x * scale).floor(), self.size.0), at(((r.x + r.w) * scale).ceil(), self.size.0));
+        let (y0, y1) = (at(((r.y - up) * scale).floor(), self.size.1), at(((r.y + r.h - up) * scale).ceil(), self.size.1));
+        (x0, y0, x1 - x0, y1 - y0)
+    }
+
+    /// Something that looks the same in most frames and has only the backdrop under it: drawn
+    /// once, then copied, for as long as `look`, the theme and its place stay the same.
+    pub fn keep(&mut self, slot: usize, look: impl std::hash::Hash, t: &Theme, at: (i32, i32, i32, i32), draw: impl FnOnce(&mut Canvas)) {
+        use std::hash::{DefaultHasher, Hasher};
+        let mut h = DefaultHasher::new();
+        look.hash(&mut h);
+        let look = (h.finish(), *t, at);
+        if let Some((_, pixels)) = self.kept.get(&slot).filter(|k| k.0 == look) {
+            self.put_back(at, pixels);
+            return;
+        }
+        draw(self);
+        let pixels = self.lift(at);
+        self.kept.insert(slot, (look, pixels));
     }
 
     /// A copy of the pixels at (x, y, width, height), which must lie inside the picture.
@@ -592,6 +631,41 @@ impl Canvas {
         let w = if s.is_empty() { 0.0 } else { self.measure(s, face, px, 1000.0, false).0 };
         self.widths.insert(key, w);
         w
+    }
+
+    /// Height of one line, whatever is in it.
+    pub fn line(&mut self, face: Face, px: f32) -> f32 {
+        let key = (face, (px * 10.0) as u32);
+        if let Some(h) = self.heights.get(&key) {
+            return *h;
+        }
+        let h = self.measure("0", face, px, 1000.0, false).1;
+        self.heights.insert(key, h);
+        h
+    }
+
+    /// Lays another picture of the same size over this one.
+    pub fn over(&self, top: &Canvas) {
+        if self.size != top.size {
+            return;
+        }
+        self.flush();
+        top.flush();
+        let n = (self.size.0 * self.size.1) as usize;
+        let (below, above) = unsafe { (std::slice::from_raw_parts_mut(self.bits, n), std::slice::from_raw_parts(top.bits, n)) };
+        for (b, &a) in below.iter_mut().zip(above) {
+            let clear = 255 - (a >> 24);
+            if clear == 0 {
+                *b = a;
+            } else if clear < 255 {
+                // both are premultiplied; two channels at a time
+                let part = |v: u32| {
+                    let v = (v & 0x00FF_00FF) * clear + 0x0080_0080;
+                    ((v + (v >> 8 & 0x00FF_00FF)) >> 8) & 0x00FF_00FF
+                };
+                *b = a + (part(*b) | part(*b >> 8) << 8);
+            }
+        }
     }
 
     /// A line drawing in a `size` square: M and L move and draw, Z closes, R is a rounded

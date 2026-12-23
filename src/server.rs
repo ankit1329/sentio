@@ -285,7 +285,7 @@ fn handle(shared: Arc<Shared>, mut stream: TcpStream) {
             let mut ports: Vec<Value> = s
                 .procs
                 .iter()
-                .filter(|p| all || !(p.pid == 4 || p.app == "Windows services" || p.app == "Windows core"))
+                .filter(|p| all || !(p.pid == 4 || &*p.app == "Windows services" || &*p.app == "Windows core"))
                 .flat_map(|p| {
                     p.listen.iter().map(move |port| {
                         json!({"port": port, "pid": p.pid, "label": p.label, "app": p.app, "project": p.project,
@@ -344,8 +344,7 @@ fn handle(shared: Arc<Shared>, mut stream: TcpStream) {
         }
         ("POST", "/api/quit") => {
             send_json(&mut stream, &json!({"ok": true}));
-            shared.quit.store(true, Ordering::Relaxed);
-            shared.touch();
+            shared.stop();
             std::thread::spawn(|| {
                 std::thread::sleep(Duration::from_millis(1500));
                 std::process::exit(0);

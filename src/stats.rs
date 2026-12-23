@@ -243,9 +243,27 @@ pub fn past(id: &str, p: &SysPoint) -> Option<f32> {
     .clamp(0.0, 100.0))
 }
 
-/// Whether reading any of these needs the graphics counters.
-pub fn need_gpu(ids: &[String]) -> bool {
-    ids.iter().any(|i| i == "gpu" || i == "vram")
+/// What has to be read for a set of stats, besides the CPU and memory, which always are.
+pub mod need {
+    pub const GPU: u8 = 1;
+    pub const NET: u8 = 2;
+    pub const DISK: u8 = 4;
+    pub const TEMP: u8 = 8;
+    /// Set whenever something is on show, even if it needs nothing else.
+    pub const SHOWN: u8 = 128;
+    pub const ALL: u8 = GPU | NET | DISK | TEMP | SHOWN;
+}
+
+pub fn needs(ids: &[String]) -> u8 {
+    ids.iter().fold(need::SHOWN, |all, id| {
+        all | match id.as_str() {
+            "gpu" | "vram" => need::GPU,
+            "down" | "up" => need::NET,
+            "read" | "write" | "active" | "latency" => need::DISK,
+            "temp" => need::TEMP,
+            _ => 0,
+        }
+    })
 }
 
 #[cfg(test)]
