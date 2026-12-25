@@ -69,7 +69,7 @@ Some change the colours; others change the shapes, outlines and type as well.
 | Popup open | about 0.2% | 3% |
 
 With that widget, Sentio takes about 10 MB of RAM. It is one small native program: no web view, no
-background services, and nothing is drawn unless a number changes.
+Windows service, and nothing is drawn unless a number changes.
 
 <sub>Measured on a busy 14-thread laptop with about 480 processes. Faster updates and animated
 gauges cost more: six animated gauges with GPU take about 2% of one core.</sub>
