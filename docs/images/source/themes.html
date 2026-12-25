@@ -1,0 +1,7 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="look.css"><script src="look.js"></script>
+<style>main { display: grid; grid-template-columns: repeat(5, 1fr); gap: 26px; padding: 56px 56px 0 } main > div { display: grid; gap: 14px; text-align: center }</style>
+<body><main id="m"></main>
+<script>
+for (const [id, name] of [['night', 'Sentio Night'], ['paper', 'Paper'], ['neon', 'Neon'], ['terminal', 'Terminal'], ['sakura', 'Sakura']])
+  m.innerHTML += `<div><div class="glass"><img src="${popup(id)}"></div><span class="name">${name}</span></div>`;
+</script>

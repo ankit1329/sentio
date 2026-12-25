@@ -180,6 +180,11 @@ impl Ai {
         })
     }
 
+    #[cfg(test)]
+    pub fn remember(&self, i: InsightOut) {
+        self.recent.lock().unwrap().push_back(i);
+    }
+
     pub fn recent(&self) -> Vec<InsightOut> {
         self.recent.lock().unwrap().iter().rev().cloned().collect()
     }

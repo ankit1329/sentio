@@ -237,6 +237,10 @@ fn pace(cfg: &Config, active: bool, dashboard: bool, widget: bool) -> (Duration,
     (Duration::from_millis(every), Duration::from_millis(full))
 }
 
+#[cfg(test)]
+#[path = "showcase.rs"]
+mod showcase;
+
 pub fn run(shared: Arc<Shared>) {
     let mut col = Collector::new();
     let mut rules = Rules::new();

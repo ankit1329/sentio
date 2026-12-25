@@ -1,163 +1,108 @@
-# Sentio
+<div align="center">
 
-A featherweight resource monitor for a Windows developer machine that runs many
-parallel jobs (AI coding sessions, builds, dev servers, browsers, WSL/Docker).
-It tells you **what is using what**, grouped the way you think about it, and
-lets AI explain it in a sentence instead of a wall of charts.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="brand/svg/lockup-horizontal-on-dark.svg">
+  <img src="brand/svg/lockup-horizontal-on-light.svg" alt="Sentio" height="72">
+</picture>
 
-**Desktop:** a tray icon whose core shows the machine's state (mint calm, amber busy,
-tangerine strained, rose critical; flashes briefly when something turns critical) and a
-liquid-glass popup: a native window over real Windows acrylic, opened from the
-icon, the Start Menu, `sentio popup` or **Ctrl+Alt+S**. Its tiles show the stats you pick in
-Settings; click one to list what is using it, or rest the pointer on it to have AI explain it.
+### Know what your PC is busy with
 
-**Widget:** an optional small reading that floats anywhere, the taskbar included
-([more below](#widget)).
+A tiny system monitor for Windows: a taskbar widget, a glass popup and a full dashboard,
+for about 0.05% CPU and 10 MB of RAM.
 
-**Themes:** fifteen, applied to the popup, widget, dashboard and settings alike. Seven are
-palettes (Sentio Night/Day, Tokyo Night, Catppuccin Mocha, Dracula, Nord, GitHub Dark); eight
-also change shape, type or outline (Terminal, High Contrast, Graphite, Ember, Abyss, Neon,
-Paper, Sakura). A theme is one block in `src/ui/themes.css`.
+[![Download](https://img.shields.io/github/v/release/ankit1329/sentio?label=download&color=8C7BFF)](https://github.com/ankit1329/sentio/releases/latest)
+[![CI](https://github.com/ankit1329/sentio/actions/workflows/ci.yml/badge.svg)](https://github.com/ankit1329/sentio/actions/workflows/ci.yml)
+![Windows 11](https://img.shields.io/badge/Windows-11-6BE4FF)
+![No telemetry](https://img.shields.io/badge/telemetry-none-3EE6B0)
+[![Free for personal use](https://img.shields.io/badge/free-for%20personal%20use-E07BFF)](LICENSE.md)
 
-Clicking an alert or a row opens the dashboard in the browser; **Clicks open the dashboard** in
-Settings turns that off, and the popup then has nothing that leads there.
+[Download](https://github.com/ankit1329/sentio/releases/latest) · [Guide](docs/guide.md) · [How it works](docs/how-it-works.md) · [Privacy](PRIVACY.md)
 
-The popup is drawn by Sentio itself (no web view) and exists only while it is open. Measured
-on a 14-thread laptop with about 480 processes:
+<img src="docs/images/hero.png" alt="Sentio's dashboard, popup and taskbar widget">
 
-| State | CPU (share of one core) | Private memory |
+</div>
+
+## Why Sentio
+
+Most monitors tell you the CPU is at 90%. Sentio tells you **what is doing it**: the 24 Chrome
+processes as one line, the build in *that* repo, the dev server you forgot last Tuesday.
+
+- **See it at a glance.** The tray icon changes colour as your PC goes from calm to critical.
+- **Click for the answer.** Usage by app, by project or by process, one tile per resource.
+- **Warned in time.** Memory limits, slow disks, throttling, leaks, runaway processes and idle dev servers.
+- **Ask, if you like.** Optional AI explains it in a sentence, with your own key. Off by default.
+- **Private.** No account, no telemetry, no administrator rights, no driver.
+
+## A widget that fits your taskbar
+
+Eight designs, horizontal or vertical. Drag it anywhere, drop it on the taskbar, resize it, lock
+it, or let clicks pass through. Hover or click to open the popup.
+
+<img src="docs/images/widgets.png" alt="The widget's designs: Rings, Trace, Bars, Strip, Two rows, Headline, Card and Mark">
+
+## 27 stats, and you choose which
+
+| | |
+|---|---|
+| **Processor** | Use, temperature, clock speed, busiest core, waiting work |
+| **Memory** | RAM in use, committed memory, paging |
+| **Graphics** | GPU use, video memory |
+| **Disk** | Read and write speed, activity, response time, free space, drive temperature |
+| **Network** | Download, upload, open connections |
+| **Power** | Battery, battery power, time left |
+| **System** | Busiest app, processes, threads, handles, time since restart |
+
+Pick a set for the popup and another for the widget, in any order, updated every 100 ms to 5 s.
+
+## 15 themes
+
+Some change the colours; others change the shapes, outlines and type as well.
+
+<img src="docs/images/themes.png" alt="The popup in the Sentio Night, Paper, Neon, Terminal and Sakura themes">
+
+## Light enough to forget
+
+| | CPU, as Task Manager counts it | Share of one core |
 |---|---|---|
-| Tray only | about 0.3% | 6–10 MB |
-| Widget showing | about 0.6% for CPU and RAM; about 2% for six animated gauges with GPU (5% at 100 ms) | 4–11 MB |
-| Popup open | about 3% | 14–19 MB |
+| Tray icon only | about 0.02% | 0.3% |
+| Widget with CPU, temperature, RAM and GPU, every second | about 0.05% | 0.6–0.9% |
+| Popup open | about 0.2% | 3% |
 
-## Use
+With that widget, Sentio takes about 10 MB of RAM. It is one small native program: no web view, no
+background services, and nothing is drawn unless a number changes.
 
-Two files, like python.exe / pythonw.exe: **Sentio.exe** is the app you double-click (no console window); **sentio-cli.exe** is the service and the terminal commands. Keep them in the same folder; the `dist` folder is a portable copy.
+<sub>Measured on a busy 14-thread laptop with about 480 processes. Faster updates and animated
+gauges cost more: six animated gauges with GPU take about 2% of one core.</sub>
 
+## Get it
 
-```powershell
-cargo build --release
-.\target\release\Sentio.exe            # double-click app: starts Sentio and opens the popup
-.\target\release\sentio-cli.exe top    # the command line (all commands below)
-```
+1. Download the zip from the [latest release](https://github.com/ankit1329/sentio/releases/latest) and unpack it.
+2. Start **Sentio.exe**. The icon appears in the tray; **Ctrl+Alt+S** opens the popup.
+3. To keep it, run `.\sentio-cli.exe install` in that folder. It adds Sentio to the Start menu, to
+   your PATH and to sign-in, for your user only.
 
-| Command | What it does |
-|---|---|
-| `sentio` / `sentio popup` | Start the service if needed and open the popup |
-| `sentio dashboard` | The full dashboard in the browser |
-| `sentio widget [on\|off\|reset]` | Show or hide the floating widget, or put it back in its corner |
-| `sentio ai-check [--yes] [--apply]` | Find the cheapest model and effort that still writes good insights |
-| `sentio top [--mode app\|project\|process] [--top N] [--json]` | What is using the machine now (works without the service too) |
-| `sentio insight [overall\|cpu\|memory\|io\|gpu\|faults\|handles\|net] [--fresh]` | AI's take on what matters right now |
-| `sentio digest [day\|hour] [--date YYYY-MM-DD] [--generate]` | Aggregated usage for the period; `--generate` adds an AI narrative |
-| `sentio status` / `start` / `stop` / `restart` / `serve` | Service control; `status` shows its own overhead and AI spend |
-| `sentio install [--no-autostart]` / `uninstall [--purge]` | Per-user install, no admin; adds the `sentio` command to PATH |
+The program is not signed yet, so Windows may say it does not know it: choose **More info › Run
+anyway**, or build it yourself with `cargo build --release`.
 
-## What it watches
+`sentio uninstall --purge` removes everything again.
 
-The popup's tiles and the widget can each show any of these 27 stats, in any order (Settings):
+## The dashboard
 
-| Group | Stats |
-|---|---|
-| Processor | CPU use, temperature, clock speed, busiest core, work waiting for the CPU |
-| Memory | RAM in use, committed memory, paging from disk |
-| Graphics | GPU use, video memory |
-| Disk | Read speed, write speed, activity, response time, free space, drive temperature |
-| Network | Download, upload, open connections |
-| Power | Battery, battery power, time left |
-| System | Busiest app, processes, threads, handles, time since restart |
+History, the busiest apps for every resource, listening ports and a daily digest, in your browser
+and only on your PC.
 
-* **RAM or committed?** RAM is the physical memory in use, the figure Task Manager shows; the PC slows
-  down when it is nearly full. Committed is all the memory Windows has promised to apps, backed by RAM
-  plus the page file; at its limit apps fail or crash. Sentio shows RAM and warns about both.
-* **Temperatures** come from Windows' own sensor and the drive itself. A PC that does not report
-  one shows "–". Fan speed and per-core temperatures would need an administrator driver.
-* **Video memory** is the card's own on a dedicated GPU. Integrated graphics borrow RAM, so the
-  same memory is also part of the RAM figure.
-* **Per process**: CPU, RAM (private working set), committed memory, I/O, hard faults, GPU, handles,
-  threads, TCP, ports, idle time
+<img src="docs/images/dashboard.png" alt="The dashboard">
 
-The top consumers for each resource can be grouped by **app** (Chrome ×38, WSL / VM, Rust toolchain),
-**project** (git repo or worktree from the process's working directory, inherited by its children,
-e.g. `storefront ▸ feat-x`) or **process** (`node · vite`, `python · pytest`, MCP servers by name).
+There is a command line too: `sentio top` shows what is using the machine right now. See the
+[guide](docs/guide.md#command-line).
 
-Findings are debounced rules: commit near limit, low RAM, paging, CPU oversubscribed or
-throttled, slow or busy disk, low free space, TIME_WAIT pressure, handle and memory leaks,
-Defender scanning builds, WSL holding memory, process swarms, dev servers idle for 2h+ on a port.
+## Licence
 
-## Widget
+Free for personal use, with credit to the owner. Not for companies, and not for resale: see the
+[licence](LICENSE.md). The source is here to read and to change for yourself, but Sentio is not
+open source. Want to use it at work? [Open an issue](https://github.com/ankit1329/sentio/issues).
 
-Turn it on in Settings, from the tray menu or with `sentio widget on`.
+Found a problem or missing something? [Tell us](https://github.com/ankit1329/sentio/issues/new/choose).
 
-| Design | Shows |
-|---|---|
-| Strip | State dot and the numbers in one line |
-| Two rows | The same in two lines |
-| Rings | A gauge around each icon |
-| Trace | Recent history as small graphs |
-| Bars | A small meter beside each number |
-| Headline | What is going on, in words |
-| Mark | Just the logo, its core coloured by state |
-| Card | Everything, for the desktop (becomes a strip on the taskbar) |
-
-All but Mark also come in a vertical version. Drag the widget to move it; pull an end to make it
-longer, a side to make it bigger, or use Ctrl + wheel; right-click for its menu. Dropped on the
-taskbar it shrinks to fit and stays above it, even while Start is open. Resting the pointer on it opens the popup, which
-closes again when you move away unless you click. Lock, hover and click actions, where the
-popup opens, background strength, opacity, font, text size, colours, its own theme, snapping, click-through and hiding in full screen are in
-Settings.
-
-Animations (hover, gliding gauges, a pulse when something turns critical) run only while
-something is changing, and follow **Motion** in Settings and Windows' own animation switch.
-
-Numbers can be named with icons, labels, both or nothing. When the chosen stats do not fit, the
-widget uses more lines, then smaller text, and at last shows how many are left out ("+3").
-
-It redraws only when a number it shows changes. **Data updates every** in Settings (100 ms to 5 s,
-1 s by default) covers the widget, popup and dashboard alike; the list of processes is read once a
-second at most for the dashboard, every 2 s for the popup, and every 10 s while only the widget
-shows.
-
-## AI
-
-Insights and digests run on a worker thread that only exists while a call is in flight. The app
-itself says only "AI"; everything about a provider (models, prices, credentials, the call) is
-one file in `src/provider/`, listed in `src/provider.rs`. There is one today, Anthropic, through
-its official Rust SDK. Every call is checked against a monthly budget first.
-
-Credentials: paste an API key in Settings (applies at once), or `ant auth login` (or set `ANTHROPIC_API_KEY`) and restart the service.
-
-Settings live at http://127.0.0.1:7878/settings (tray menu › Settings) and apply instantly (the port and the tray switch after a restart, offered on the page); they are stored in `%USERPROFILE%\.sentio\config.json`. AI settings: model, effort, monthly budget, hover insights and delay, answer reuse, automatic insight on critical, daily/hourly digests.
-
-**Default model:** Claude Haiku 5.5 at low effort, provisional until the model check measures it. The check runs once by itself as soon as credentials exist (about $0.30): six questions on this machine's data (two with a known right answer) through Haiku 5.5 low/medium, Sonnet 5.5 low and Opus 5.5 low, scored on grounding, naming the real culprit, severity and format; the cheapest candidate within 0.05 of the best score that answers in under 6 s becomes the default.
-
-Example of the file:
-
-```json
-{
-  "port": 7878, "top_n": 5, "sample_ms_active": 1000, "sample_ms_idle": 5000,
-  "ai": { "enabled": true, "model": "claude-haiku-5-5", "effort": "low",
-          "monthly_budget_usd": 5.0, "auto_anomaly": true,
-          "digest_hourly": false, "digest_daily_at": "18:00" }
-}
-```
-
-## Footprint
-
-One `NtQuerySystemInformation` call per tick for every process (the CPU queue length is counted
-from the same reply). Memory, paging, disks and network adapters are asked directly; PDH counters
-are kept only for CPU utility, the GPU and the temperature. The TCP table is read every 2.5 s
-while someone is looking. A widget reads only what it shows, and between two readings only the
-gauges that move are redrawn. The tray sleeps until something changes. Command lines and working directories are read once per dev-tool process and
-refreshed every 30 s. When nobody is looking, sampling slows to every 10 s, the slow-changing
-parts are refreshed less often and the service runs in Windows' efficiency mode. The service is
-localhost-only, rejects foreign Host headers, and POSTs need an `X-Sentio` header.
-
-## Data
-
-`%USERPROFILE%\.sentio\`: `history\YYYY-MM-DD.jsonl` (one line per minute, kept 14 days),
-`events.jsonl` (findings starting and ending), `digests\`, `usage.json` (AI spend) and
-`sentio.log`. Nothing needs cleaning by hand: history and digests
-older than **Keep history (days)** are deleted at start and once a day, and the event log is halved
-when it passes 2 MB.
+<sub>Pictures show a made-up PC. Theme palettes after Tokyo Night, Catppuccin, Dracula, Nord and GitHub.
+Windows is a trademark of Microsoft.</sub>

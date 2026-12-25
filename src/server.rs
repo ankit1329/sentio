@@ -191,7 +191,15 @@ fn handle(shared: Arc<Shared>, mut stream: TcpStream) {
             Err(e) => send_err(&mut stream, "400 Bad Request", &format!("invalid settings: {e}")),
         },
         ("POST", "/api/ai/key") => match crate::provider::get(&shared.ai.cfg().provider).set_key(req.json()["key"].as_str().unwrap_or("")) {
-            Ok(()) => send_json(&mut stream, &shared.ai.status()),
+            Ok(()) => {
+                // Whoever pastes a key wants to use it.
+                let mut c = shared.cfg();
+                if !c.ai.enabled && !req.json()["key"].as_str().unwrap_or("").trim().is_empty() {
+                    c.ai.enabled = true;
+                    shared.set_cfg(c);
+                }
+                send_json(&mut stream, &shared.ai.status());
+            }
             Err(e) => send_err(&mut stream, "400 Bad Request", &e),
         },
         ("GET", "/api/fonts") => send_json(&mut stream, &json!(crate::paint::installed_fonts())),

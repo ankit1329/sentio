@@ -1,0 +1,5 @@
+* text=auto
+*.png binary
+*.ico binary
+brand/** linguist-documentation
+docs/** linguist-documentation

@@ -1,0 +1,10 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="look.css"><script src="look.js"></script>
+<style>
+  .dash { position: absolute; left: 70px; top: 64px; width: 1130px }
+  .popup { position: absolute; right: 74px; top: 74px; width: 400px }
+  .bar { position: absolute; inset: auto 0 0 0; height: 52px; background: #14141fd9; border-top: 1px solid #ffffff14; display: flex; align-items: center; justify-content: space-between; padding: 0 22px; font: 13px/1.25 'Segoe UI Variable Text', 'Segoe UI'; text-align: right }
+  .bar img { display: block }
+</style>
+<body><div class="glass dash"><img src="../dashboard.png"></div><div class="glass popup" id="p"></div>
+<div class="bar"><span id="w"></span><span>10:24<br>Mon 5 Jan</span></div>
+<script>p.innerHTML = `<img src="${popup('night')}">`; w.innerHTML = pic(widget({ design: 'rings', size: 38, background: 'none' }), 3);</script>

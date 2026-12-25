@@ -1,0 +1,25 @@
+name: Release
+on:
+  push: { tags: ['v*'] }
+permissions: { contents: write }
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked
+      - name: Pack
+        run: |
+          $name = "Sentio-$($env:GITHUB_REF_NAME.TrimStart('v'))-windows-x64"
+          New-Item -ItemType Directory $name | Out-Null
+          Copy-Item target/release/Sentio.exe, target/release/sentio-cli.exe, LICENSE.md, PRIVACY.md $name
+          ./scripts/third-party.ps1 "$name/THIRD-PARTY-LICENSES.txt"
+          Compress-Archive $name "$name.zip"
+          "$((Get-FileHash "$name.zip").Hash.ToLower())  $name.zip" | Set-Content "$name.zip.sha256"
+      - name: Publish
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          $notes = (Get-Content CHANGELOG.md -Raw) -split '(?m)^## ' | Where-Object { $_.StartsWith($env:GITHUB_REF_NAME.TrimStart('v')) }
+          (($notes -split '\r?\n', 2)[1].Trim()) | Set-Content notes.md
+          gh release create $env:GITHUB_REF_NAME (Get-Item Sentio-*.zip, Sentio-*.sha256) --title "Sentio $($env:GITHUB_REF_NAME.TrimStart('v'))" --notes-file notes.md

@@ -2,6 +2,10 @@
 name = "sentio"
 version = "0.1.0"
 edition = "2024"
+description = "A tiny system monitor for Windows: taskbar widget, popup and dashboard"
+repository = "https://github.com/ankit1329/sentio"
+license-file = "LICENSE.md"
+publish = false
 
 [[bin]]
 name = "sentio-cli"

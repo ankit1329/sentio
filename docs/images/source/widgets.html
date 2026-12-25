@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="look.css"><script src="look.js"></script>
+<style>main { display: grid; grid-template-columns: 1fr 1fr; gap: 34px 60px; padding: 58px 70px; align-content: center; height: 100% } main > div { display: grid; gap: 12px; justify-items: start; align-content: start }</style>
+<body><main id="m"></main>
+<script>
+for (const [name, w, theme] of [['Rings', { design: 'rings' }], ['Trace', { design: 'trace', metrics: ['cpu', 'temp', 'ram', 'gpu'] }, 'tokyo'], ['Bars', { design: 'bars' }, 'ember'], ['Strip', { design: 'strip' }, 'dracula'],
+  ['Two rows', { design: 'double', size: 40 }, 'nord'], ['Headline', { design: 'headline', stretch: 1.6 }, 'neon'], ['Card', { design: 'card', size: 33 }], ['Mark', { design: 'mark', size: 60 }]])
+  m.innerHTML += `<div>${pic(widget(w, theme), 3, 1.08)}<span class="name">${name}</span></div>`;
+</script>

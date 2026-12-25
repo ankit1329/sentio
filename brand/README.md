@@ -25,7 +25,6 @@ JetBrains Mono for numbers and code.
 - `png/`: `app-icon/`, `logo/`, `tray/` (16–48 px), `web/` (favicons, 180/192/512 touch icons).
 - `ico/`: `sentio-app.ico` (16–256, small sizes use the favicon drawing), `favicon.ico`, and
   `sentio-tray-<state>-<dark|light>-taskbar.ico` (16–64) for the tray.
-- `canvas/project/`: the brand canvas source.
 
 ## Regenerate
 

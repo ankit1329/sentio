@@ -1,0 +1,9 @@
+<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="look.css"><script src="look.js"></script>
+<style>
+  .left { position: absolute; left: 76px; top: 0; bottom: 0; width: 640px; display: grid; align-content: center; gap: 24px; justify-items: start }
+  h1 { font-size: 50px; line-height: 1.12; font-weight: 600; letter-spacing: -.02em } p { font-size: 23px; color: #B9BAD0; line-height: 1.45 }
+  .popup { position: absolute; right: 80px; top: 54px; width: 360px }
+</style>
+<body><div class="left"><img src="../../../brand/svg/lockup-horizontal-on-dark.svg" height="76"><h1>Know what your PC<br>is <span class="grad">busy with</span></h1><p>A tiny system monitor for Windows, with a taskbar widget, 27 stats and 15 themes.</p><span id="w"></span></div>
+<div class="glass popup" id="p"></div>
+<script>p.innerHTML = `<img src="${popup('night')}">`; w.innerHTML = pic(widget({ design: 'rings', metrics: ['cpu', 'temp', 'ram', 'gpu'], size: 40 }), 3);</script>

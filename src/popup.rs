@@ -1570,7 +1570,7 @@ mod tests {
         crate::paint::start();
         let mut c = Canvas::new(1, 1).unwrap();
         let parts = [
-            ("RAM is 92% full; Claude Code holds 14.2 GB".to_string(), b'h'),
+            ("RAM is 92% full; Visual Studio holds 14.2 GB".to_string(), b'h'),
             ("node (vite) uses 3.1 GB in sentio, up 1.2 GB in ten minutes.".to_string(), b'p'),
             ("Close the two idle dev servers on ports 5173 and 5174".to_string(), b'a'),
         ];
@@ -1586,6 +1586,6 @@ mod tests {
 
     #[test]
     fn keys_survive_the_address() {
-        assert_eq!(encode("Claude Code & co"), "Claude%20Code%20%26%20co");
+        assert_eq!(encode("VS Code & co"), "VS%20Code%20%26%20co");
     }
 }

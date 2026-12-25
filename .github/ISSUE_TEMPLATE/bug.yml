@@ -1,0 +1,21 @@
+name: Something is wrong
+description: A bug, a wrong number, or something that looks off
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happens, and what did you expect?
+      description: For a wrong number, say what Task Manager shows. Check screenshots for private names first.
+    validations: { required: true }
+  - type: textarea
+    attributes:
+      label: How can it be made to happen?
+  - type: input
+    attributes:
+      label: Sentio version
+      description: "`sentio status` shows it"
+    validations: { required: true }
+  - type: input
+    attributes:
+      label: Windows version, processor and graphics
+    validations: { required: true }

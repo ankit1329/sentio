@@ -1,0 +1,8 @@
+name: Idea
+description: Something Sentio should show or do
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes:
+      label: What would you like, and what would you use it for?
+    validations: { required: true }

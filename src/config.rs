@@ -37,7 +37,8 @@ pub struct AiConfig {
 impl Default for AiConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            // Sends data to someone else and costs money: only when asked for.
+            enabled: false,
             // Provisional until `sentio ai-check` measures it on this machine's data.
             provider: provider::ALL[0].id.into(),
             model: provider::ALL[0].models[0].id.into(),
